@@ -97,7 +97,7 @@ test('agent가 __proto__인 이벤트는 거절한다', async () => {
 });
 
 test('읽지 않는 SSE 구독자는 끊고 읽는 구독자는 둔다', async () => {
-  await withFloor({ sseBacklogMax: 256 * 1024 }, async (port, floor) => {
+  await withFloor({ sseBacklogMax: 256 * 1024, sseStallMs: 40 }, async (port, floor) => {
     const open = async (read) => {
       const accepted = new Promise((r) => floor.server.once('connection', r));
       const client = connect(port, '127.0.0.1');
@@ -116,11 +116,20 @@ test('읽지 않는 SSE 구독자는 끊고 읽는 구독자는 둔다', async (
     const stuck = await open(false);
     try {
       const long = 'x'.repeat(600);
-      for (let i = 0; i < 20_000 && !stuck.side.destroyed; i++) {
+      // 밀린 양이 상한을 넘은 채로 sseStallMs가 지나야 끊는다. 넘자마자 끊지는 않는다.
+      let overAt = 0;
+      const deadline = Date.now() + 10_000;
+      while (!stuck.side.destroyed && Date.now() < deadline) {
         floor.ingest({ type: 'status', agent: 'a', status: 'working', activity: long, text: long, lastReply: long });
-        await new Promise((r) => setImmediate(r));
+        if (!overAt && stuck.side.writableLength > 256 * 1024) {
+          overAt = Date.now();
+          assert.equal(stuck.side.destroyed, false, '상한을 넘자마자 끊었다');
+        }
+        await new Promise((r) => setTimeout(r, overAt ? 2 : 0));
       }
+      assert.ok(overAt, '밀린 양이 상한을 넘지 않았다');
       assert.equal(stuck.side.destroyed, true, '읽지 않는 구독자가 남아 있다');
+      assert.ok(Date.now() - overAt >= 40, '정해 둔 시간이 지나기 전에 끊었다');
       assert.equal(reader.side.destroyed, false, '읽는 구독자까지 끊었다');
       stuck.client.resume();
       await stuck.closed;
@@ -142,6 +151,8 @@ test('정적 파일: gzip 압축, Vary, 없는 assets는 404', async () => {
   writeFileSync(join(staticDir, 'small.css'), 'a{}');
   await withFloor({ staticDir }, async (port) => {
     const gzip = { 'Accept-Encoding': 'gzip, br' };
+    const refused = await raw(port, '/assets/app.js', { 'Accept-Encoding': 'identity, gzip;q=0' });
+    assert.equal(refused.headers['content-encoding'], undefined, 'gzip;q=0에는 압축하지 않는다');
     for (let i = 0; i < 2; i++) {
       const res = await raw(port, '/assets/app.js', gzip);
       assert.equal(res.status, 200);

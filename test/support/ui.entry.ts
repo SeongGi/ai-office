@@ -4,3 +4,4 @@ export { STATUS_LABEL_KO, PILL_KO, pillDetail } from '../../src/ui/labels';
 export { mix, lighten, darken, rgba, hsl, rgb } from '../../src/world2d/color';
 export { Camera2D, MIN_ZOOM, MAX_ZOOM, BASE_PX } from '../../src/world2d/camera';
 export { teamAccentCss } from '../../src/world/palette';
+export { teamAccent } from '../../src/world/teamColors';

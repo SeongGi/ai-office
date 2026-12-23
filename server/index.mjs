@@ -34,10 +34,17 @@ import { applyEvent, createState, normalizeEvent, sweep, PROTOCOL_VERSION } from
 
 const here = dirname(fileURLToPath(import.meta.url));
 const gzipAsync = promisify(gzip);
-// 읽지 않는 SSE 구독자에게 쌓아 둘 수 있는 양(바이트). 넘으면 끊는다.
+// 읽지 않는 SSE 구독자에게 밀려 있어도 되는 양. 프레임이 문자열이라 writableLength는 글자 수로 센다.
+// 이 양을 SSE_STALL_MS 동안 계속 넘으면 끊는다. 큰 snapshot을 받는 중이거나 이벤트가 한꺼번에 온 구독자는 끊지 않는다.
 const SSE_BACKLOG_MAX = 1_000_000;
+const SSE_STALL_MS = 5_000;
 const GZIP_MIN = 1024;
 const GZIP_EXT = new Set(['.html', '.js', '.css', '.json', '.svg', '.txt']);
+// gzip;q=0은 받지 않겠다는 뜻이다.
+const acceptsGzip = (req) =>
+  String(req.headers['accept-encoding'] || '')
+    .split(',')
+    .some((part) => /^\s*(gzip|\*)\s*(;|$)/i.test(part) && !/;\s*q=0(\.0*)?\s*$/i.test(part));
 // err.status가 HTTP 오류 코드가 아니면 writeHead가 다시 예외를 내므로 400으로 바꾼다.
 const statusOf = (err) => (Number.isInteger(err?.status) && err.status >= 400 && err.status <= 599 ? err.status : 400);
 const MAX_BODY = 256 * 1024;
@@ -100,6 +107,7 @@ export function startServer({
   seedImpl = seedEvents,
   // SSE 구독자를 끊는 기준. 테스트가 낮춰 쓴다.
   sseBacklogMax = SSE_BACKLOG_MAX,
+  sseStallMs = SSE_STALL_MS,
 } = {}) {
   const loopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
   const adminList = listOf(admins);
@@ -123,11 +131,16 @@ export function startServer({
   const agentOf = (id) => (Object.hasOwn(state.agents, id) ? state.agents[id] : undefined);
 
   // 끊긴 화면은 EventSource가 다시 연결하고 snapshot으로 전체 상태를 다시 받는다.
+  const stalledSince = new WeakMap();
   function sendFrame(res, frame) {
-    if (res.writableLength > sseBacklogMax) {
+    if (res.writableLength <= sseBacklogMax) stalledSince.delete(res);
+    else if (!stalledSince.has(res)) stalledSince.set(res, Date.now());
+    else if (Date.now() - stalledSince.get(res) >= sseStallMs) {
       clients.delete(res);
       res.destroy();
-    } else res.write(frame);
+      return;
+    }
+    res.write(frame);
   }
 
   function broadcast(name, data) {
@@ -464,13 +477,14 @@ export function startServer({
     res.end(JSON.stringify(body));
   }
 
-  // 파일 경로 -> { mtimeMs, size, gz }. 파일이 바뀌지 않았으면 압축 결과를 다시 쓴다.
+  // 파일 경로 -> { mtimeMs, ctimeMs, size, gz }. 파일이 바뀌지 않았으면 압축 결과를 다시 쓴다.
+  // 수정 시각을 고정하고 같은 크기로 덮어쓴 파일은 ctimeMs로 알아본다.
   const gzipCache = new Map();
   async function gzipped(file, info, body) {
     const hit = gzipCache.get(file);
-    if (hit && hit.mtimeMs === info.mtimeMs && hit.size === info.size) return hit.gz;
+    if (hit && hit.mtimeMs === info.mtimeMs && hit.ctimeMs === info.ctimeMs && hit.size === info.size) return hit.gz;
     const gz = await gzipAsync(body);
-    gzipCache.set(file, { mtimeMs: info.mtimeMs, size: info.size, gz });
+    gzipCache.set(file, { mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size, gz });
     return gz;
   }
 
@@ -508,7 +522,7 @@ export function startServer({
     if (GZIP_EXT.has(ext)) {
       const vary = res.getHeader('Vary');
       headers.Vary = vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding';
-      if (info && body.length >= GZIP_MIN && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) {
+      if (info && body.length >= GZIP_MIN && acceptsGzip(req)) {
         body = await gzipped(file, info, body);
         headers['Content-Encoding'] = 'gzip';
       }

@@ -89,35 +89,47 @@ async function healthy() {
   }
 }
 
+/** Progress events the next hook repeats anyway. Session start and end, questions, messages and "done" are not. */
+const isProgress = (ev) => ev.type === 'tool' || ev.type === 'task' || (ev.type === 'status' && (ev.status === 'thinking' || ev.status === 'working'));
+
 /**
  * Send events; if the floor is not running, open the desktop app and resend.
  * Guarded so it never spams windows: one launcher at a time (lock file), a
  * snooze after "Quit", and AI_OFFICE_AUTOLAUNCH=0 to turn it off.
- * A failure is remembered for a while so the next hooks do not wait again.
+ *
+ * A hook runs on every tool call, so a floor that does not answer must not
+ * hold the agent each time. Two marks, both for this address only and both
+ * cleared by the next send that gets through:
+ *  - 'timeout': the floor took the connection and stayed silent. Progress
+ *    events are skipped while it lasts; everything else is still sent.
+ *  - 'down': the app was launched and the floor did not come up. Hooks still
+ *    send (a refused connection returns at once) but do not launch or wait again.
  */
 async function postOrLaunch(events) {
   if (!events.length) return;
-  const { isSnoozed, takeLaunchLock, isUnreachable, markUnreachable } = require('../desktop/state.cjs');
-  if (isUnreachable()) return;
+  const { isSnoozed, takeLaunchLock, unreachableKind, markUnreachable, clearUnreachable } = require('../desktop/state.cjs');
+  const mark = unreachableKind(URL_BASE);
+  if (mark === 'timeout' && events.every(isProgress)) return;
   try {
     await post(events);
+    if (mark) clearUnreachable();
     return;
-  } catch {
-    /* not running (or slow); fall through */
+  } catch (err) {
+    // Silent, not absent: opening the app would not help.
+    if (err?.name === 'AbortError') return markUnreachable(URL_BASE, 'timeout');
   }
-  if (!IS_LOCAL || env('AUTOLAUNCH') === '0' || isSnoozed()) return markUnreachable();
-  // Another hook is already opening the floor: do not wait for it.
-  if (!takeLaunchLock()) return markUnreachable(3_000);
-  await openApp({ fromHook: true });
-  // Wait for the floor, then resend.
+  if (!IS_LOCAL || env('AUTOLAUNCH') === '0' || isSnoozed() || mark === 'down') return;
+  if (takeLaunchLock()) await openApp({ fromHook: true });
+  // Wait for the floor (ours or one another hook is starting), then resend.
   for (let i = 0; i < 35; i++) {
     await sleep(100);
     if (await healthy()) {
       await post(events).catch(() => {});
+      clearUnreachable();
       return;
     }
   }
-  markUnreachable();
+  markUnreachable(URL_BASE, 'down');
 }
 
 function findChromium() {
