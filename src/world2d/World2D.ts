@@ -482,6 +482,7 @@ export class World2D implements FloorWorld {
 
   /** 보낸 고양이 팀 색의 종이비행기를 날린다. 움직임 줄이기에서는 받는 쪽에 물결만 낸다. */
   private sendLetter(from: Agent2D, to: Agent2D) {
+    if (document.hidden) return;
     const team = this.state?.teams[from.team];
     const color = team ? PALETTES2D[this.theme].accent(team.hue) : '#ff7a59';
     if (this.reduced) this.ripples.push({ id: to.id, t: 0, color });

@@ -176,6 +176,7 @@ export function drawScene(ctx: Ctx, d: SceneData, cull: Rect4 | null) {
     ctx.clip();
     ctx.globalCompositeOperation = 'lighter';
     const glow = (x: number, z: number, r: number, a: number) => {
+      if (!hit(cull, x - r, z - r, x + r, z + r, 0)) return;
       const g = ctx.createRadialGradient(x, z, 0, x, z, r);
       g.addColorStop(0, `rgba(255,190,120,${a})`);
       g.addColorStop(1, 'rgba(255,190,120,0)');

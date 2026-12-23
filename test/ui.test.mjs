@@ -129,3 +129,10 @@ test('카메라: grab하면 비행이 끊긴다', () => {
   assert.equal(c.flying, false);
   assert.equal(c.update(1 / 60), false);
 });
+
+test('색: teamAccentCss는 3D가 쓰는 teamAccent의 문자열과 글자까지 같다', () => {
+  const hues = [...Array.from({ length: 360 }, (_, i) => i), -390, -30, 360, 400, 725];
+  for (const hue of hues) {
+    assert.equal(M.teamAccentCss(hue), M.teamAccent(hue).getStyle(), `hue ${hue}`);
+  }
+});

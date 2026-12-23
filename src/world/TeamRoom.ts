@@ -3,7 +3,8 @@ import { PICK_LAYER } from './Character';
 import type { Agent, Team } from '../../shared/protocol';
 import { disposeKit, Kit } from './kit';
 import { G } from './materials';
-import { hash, STATUS_COLORS, teamAccent, teamColor, type ThemeName } from './palette';
+import { hash, STATUS_COLORS, type ThemeName } from './palette';
+import { teamAccent, teamColor } from './teamColors';
 import { CORRIDOR, OFFICE_D, type RoomLayout } from './layout';
 import {
   armchair,
@@ -313,6 +314,7 @@ export class TeamRoom {
 
   dispose() {
     if (this.decor) disposeKit(this.decor);
+    for (const c of this.dynamic.children) if (c instanceof Mesh && c.geometry !== boardGeo) c.geometry.dispose();
     this.root.removeFromParent();
     for (const m of [this.carpetMat, this.rugMat, this.signMat, this.decalMat, this.boardMat]) m.dispose();
     for (const t of [this.signTex, this.decalTex, this.boardTex]) t.texture.dispose();

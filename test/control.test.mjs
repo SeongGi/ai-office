@@ -545,3 +545,18 @@ test('routes: 터미널과 기기 연결은 파일에 남아 서버를 다시 �
     assert.match((await (await postJson(base, '/send', { agent: 'lap', text: 'hi' }, asMe)).json()).reason, /연결 전이에요/);
   });
 });
+
+test('닫기와 지시: 요청 id가 __proto__여도 있는 직원으로 보지 않는다', async () => {
+  const calls = [];
+  const orca = fakeOrca([{ handle: TERM, agentIdentity: 'claude' }], calls);
+  await withServer({ device: '서버기기', execFileImpl: orca }, async (base) => {
+    // 거절될 이벤트여도 터미널 핸들은 먼저 기억된다. 그 뒤의 조회가 Object.prototype을 직원으로 보면 안 된다.
+    await joinAgent(base, '__proto__');
+    for (const [path, body] of [['/close', { agent: '__proto__' }], ['/send', { agent: '__proto__', text: 'hi' }]]) {
+      const res = await postJson(base, path, body);
+      assert.equal(res.status, 200, path);
+      assert.match((await res.json()).reason, /찾지 못했어요/, path);
+    }
+    assert.equal((await fetch(`${base}/health`)).status, 200);
+  });
+});

@@ -57,11 +57,12 @@ export function buildRows(state, now, limit = TIMELINE_MAX) {
     const team = state.teams[a.team];
     for (const h of a.history ?? []) {
       if (!h.text) continue;
-      rows.push({ agentId: a.id, name: displayName(a, state.agents), hue: team?.hue ?? 0, ts: h.ts, kind: h.kind, text: clipText(h.text) });
+      rows.push({ agentId: a.id, name: displayName(a, state.agents), hue: team?.hue ?? 0, ts: h.ts, kind: h.kind, text: h.text });
     }
   }
   rows.sort((x, y) => y.ts - x.ts);
-  return rows.slice(0, limit).map((r) => ({ ...r, rel: relTime(r.ts, now) }));
+  // clipText runs a few regexes, so only the rows that are kept pay for it.
+  return rows.slice(0, limit).map((r) => ({ ...r, text: clipText(r.text), rel: relTime(r.ts, now) }));
 }
 
 /** What each place is for: the plaque in the room (use, tools) and the panel guide (plain). */

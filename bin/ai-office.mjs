@@ -89,31 +89,63 @@ async function healthy() {
   }
 }
 
+// Hooks that fire around every tool call (Claude and Codex names, then Cursor's). What they report is
+// repeated by the next one, so these alone may be skipped while the floor is silent. A prompt is not in
+// the list: it also reports "thinking", but nothing repeats the question or the fact that work began.
+const TOOL_HOOKS = new Set([
+  'PreToolUse',
+  'PostToolUse',
+  'afterAgentThought',
+  'afterFileEdit',
+  'beforeReadFile',
+  'beforeShellExecution',
+  'afterShellExecution',
+  'beforeMCPExecution',
+  'afterMCPExecution',
+]);
+const isProgress = (ev) => ev.type === 'tool' || ev.type === 'task' || (ev.type === 'status' && (ev.status === 'thinking' || ev.status === 'working'));
+/** True when the hook is a tool hook and reports nothing but progress (a tool hook can also bring a join or a message). */
+const skippable = (input, events) => TOOL_HOOKS.has(input?.hook_event_name) && events.every(isProgress);
+
 /**
  * Send events; if the floor is not running, open the desktop app and resend.
  * Guarded so it never spams windows: one launcher at a time (lock file), a
  * snooze after "Quit", and AI_OFFICE_AUTOLAUNCH=0 to turn it off.
+ *
+ * A hook runs on every tool call, so a floor that does not answer must not
+ * hold the agent each time. Two marks, both for this address only and both
+ * cleared by the next send that gets through:
+ *  - 'timeout': the floor took the connection and stayed silent. Tool hooks
+ *    that only report progress (`canSkip`) are skipped while it lasts;
+ *    everything else is still sent.
+ *  - 'down': the app was launched and the floor did not come up. Hooks still
+ *    send (a refused connection returns at once) but do not launch or wait again.
  */
-async function postOrLaunch(events) {
+async function postOrLaunch(events, canSkip = false) {
   if (!events.length) return;
+  const { isSnoozed, takeLaunchLock, unreachableKind, markUnreachable, clearUnreachable } = require('../desktop/state.cjs');
+  const mark = unreachableKind(URL_BASE);
+  if (mark === 'timeout' && canSkip) return;
   try {
     await post(events);
+    if (mark) clearUnreachable();
     return;
-  } catch {
-    /* not running (or slow); fall through */
+  } catch (err) {
+    // Silent, not absent: opening the app would not help.
+    if (err?.name === 'AbortError') return markUnreachable(URL_BASE, 'timeout');
   }
-  if (!IS_LOCAL || env('AUTOLAUNCH') === '0') return;
-  const { isSnoozed, takeLaunchLock } = require('../desktop/state.cjs');
-  if (isSnoozed()) return;
+  if (!IS_LOCAL || env('AUTOLAUNCH') === '0' || isSnoozed() || mark === 'down') return;
   if (takeLaunchLock()) await openApp({ fromHook: true });
   // Wait for the floor (ours or one another hook is starting), then resend.
   for (let i = 0; i < 35; i++) {
     await sleep(100);
     if (await healthy()) {
       await post(events).catch(() => {});
+      clearUnreachable();
       return;
     }
   }
+  markUnreachable(URL_BASE, 'down');
 }
 
 function findChromium() {
@@ -189,18 +221,22 @@ async function hook(kind) {
   try {
     if (kind === 'claude') {
       const { fromClaude } = await import('../adapters/claude.mjs');
-      await postOrLaunch(fromClaude(parseJson(await readStdin())));
+      const input = parseJson(await readStdin());
+      const events = fromClaude(input);
+      await postOrLaunch(events, skippable(input, events));
     } else if (kind === 'codex') {
       const { fromCodex } = await import('../adapters/codex.mjs');
       // notify passes JSON as the last argv entry; hooks pass it on stdin.
       const arg = rest.slice(1).find((x) => x.trim().startsWith('{'));
       const input = parseJson(arg) || parseJson(await readStdin());
-      await postOrLaunch(fromCodex(input));
+      const events = fromCodex(input);
+      await postOrLaunch(events, skippable(input, events));
     } else if (kind === 'cursor') {
       const { fromCursor, cursorResponse } = await import('../adapters/cursor.mjs');
       const input = parseJson(await readStdin());
       response = cursorResponse(input?.hook_event_name);
-      await postOrLaunch(fromCursor(input));
+      const events = fromCursor(input);
+      await postOrLaunch(events, skippable(input, events));
     }
   } catch {
     // Floor not running, or bad payload. Stay silent.

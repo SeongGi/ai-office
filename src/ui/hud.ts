@@ -1,7 +1,7 @@
 import type { Agent, WorldState } from '../../shared/protocol';
 import type { ConnectionMode } from '../core/store';
 import type { Anchor } from '../world/World';
-import { looksFor, shirtFor, sourceLabel, STATUS_COLORS, teamAccent } from '../world/palette';
+import { looksFor, shirtFor, sourceLabel, STATUS_COLORS, teamAccentCss } from '../world/palette';
 import { describeJob, displayName, isWatcher } from '../../shared/role';
 import { CARD_KO, IDLE_WAIT_KO, IDLE_WAIT_PILL_KO, PILL_KO, PILL_MEETING_KO, pillDetail, STATUS_LABEL_KO as STATUS_LABEL } from './labels';
 import { effectiveStatus, isBusy, isIdleWait, meetingCovers } from '../../shared/places';
@@ -79,6 +79,8 @@ export class Hud {
   private tags = new Map<string, Tag>();
   private bubbles = new Map<string, Bubble>();
   private modePill = el('div', 'mode');
+  /** 연결 상태 표시에 지금 써 둔 값이다. 같으면 다시 쓰지 않는다. */
+  private shownMode: ConnectionMode | null = null;
   private demoNote = el('div', 'demo-note glass');
   private teamsDock = el('nav', 'teams glass');
   private card = el('aside', 'card glass');
@@ -199,8 +201,11 @@ export class Hud {
     this.updateBrand();
     this.maybeAskOfficeName();
     const label = { live: '실시간', demo: '데모', connecting: '연결 중', offline: '연결 끊김' }[mode];
-    this.modePill.className = `mode ${mode}`;
-    this.modePill.innerHTML = `<span class="pulse" aria-hidden="true"></span>${label}`;
+    if (this.shownMode !== mode) {
+      this.modePill.className = `mode ${mode}`;
+      this.modePill.innerHTML = `<span class="pulse" aria-hidden="true"></span>${label}`;
+      this.shownMode = mode;
+    }
     this.root.classList.toggle('is-demo', mode === 'demo');
     this.updateEmpty();
   }
@@ -243,7 +248,7 @@ export class Hud {
     for (const t of teams) {
       const b = el('button', 'team-chip') as HTMLButtonElement;
       b.type = 'button';
-      b.innerHTML = `<span class="swatch" style="background:${teamAccent(t.hue).getStyle()}"></span><span class="team-name">${esc(t.name)}</span><span class="count">${counts.get(t.id) || 0}</span>${attention.get(t.id) ? '<span class="flag" title="도움이 필요한 친구가 있어요"></span>' : ''}`;
+      b.innerHTML = `<span class="swatch" style="background:${teamAccentCss(t.hue)}"></span><span class="team-name">${esc(t.name)}</span><span class="count">${counts.get(t.id) || 0}</span>${attention.get(t.id) ? '<span class="flag" title="도움이 필요한 친구가 있어요"></span>' : ''}`;
       b.addEventListener('click', () => this.actions.focusTeam(t.id));
       this.teamsDock.append(b);
     }

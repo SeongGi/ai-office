@@ -1,7 +1,7 @@
 import type { WorldState } from '../../shared/protocol';
 import type { ToolState } from '../../shared/places';
 import { buildRoster, buildRows, createTally, GUIDE_PLACES, liveRoomCounts, observeTools, PLACE_CLASS, ROOM_INFO, TOOL_CLASSES, type GuidePlace } from '../../shared/sidepanel';
-import { teamAccent } from '../world/palette';
+import { teamAccentCss } from '../world/palette';
 import { IDLE_WAIT_KO, STATUS_LABEL_KO } from './labels';
 import { catIcon } from './catIcons';
 import { readStored } from '../core/storage';
@@ -132,7 +132,7 @@ export class SidePanel {
       ? roster
           .map(
             (m) =>
-              `<div class="sp-person"><button type="button" class="sp-row" data-id="${esc(m.id)}"><span class="sp-dot" style="background:${teamAccent(m.hue).getStyle()}"></span><span class="sp-main"><span class="sp-head"><span class="sp-who">${esc(m.name)}</span><span class="sp-chip">${esc(m.role)}</span>${pill(m)}</span><span class="sp-text">${esc(m.doing)}</span></span></button>${m.subs
+              `<div class="sp-person"><button type="button" class="sp-row" data-id="${esc(m.id)}"><span class="sp-dot" style="background:${teamAccentCss(m.hue)}"></span><span class="sp-main"><span class="sp-head"><span class="sp-who">${esc(m.name)}</span><span class="sp-chip">${esc(m.role)}</span>${pill(m)}</span><span class="sp-text">${esc(m.doing)}</span></span></button>${m.subs
                 .map(
                   (s) =>
                     `<button type="button" class="sp-row sp-sub" data-id="${esc(s.id)}"><span class="sp-main"><span class="sp-head"><span class="sp-who">${esc(s.name)}</span>${pill(s)}</span><span class="sp-text">${esc(s.doing)}</span></span></button>`,
@@ -150,7 +150,7 @@ export class SidePanel {
       ? rows
           .map(
             (r) =>
-              `<li><button type="button" data-id="${esc(r.agentId)}"><span class="sp-dot" style="background:${teamAccent(r.hue).getStyle()}"></span><span class="sp-main"><span class="sp-who">${esc(r.name)}</span><span class="sp-text">${esc(r.text)}</span></span><time>${r.rel}</time></button></li>`,
+              `<li><button type="button" data-id="${esc(r.agentId)}"><span class="sp-dot" style="background:${teamAccentCss(r.hue)}"></span><span class="sp-main"><span class="sp-who">${esc(r.name)}</span><span class="sp-text">${esc(r.text)}</span></span><time>${r.rel}</time></button></li>`,
           )
           .join('')
       : `<li class="sp-empty">${PANEL_KO.empty}</li>`;

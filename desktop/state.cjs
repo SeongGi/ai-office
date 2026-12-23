@@ -7,6 +7,7 @@ const { stateDir } = require('../shared/env.cjs');
 const DIR = stateDir();
 const SNOOZE = path.join(DIR, 'snoozed-until');
 const LOCK = path.join(DIR, 'launch.lock');
+const UNREACHABLE = path.join(DIR, 'unreachable-until');
 
 function ensureDir() {
   fs.mkdirSync(DIR, { recursive: true });
@@ -23,6 +24,39 @@ function isSnoozed() {
     return Date.now() < Number(fs.readFileSync(SNOOZE, 'utf8'));
   } catch {
     return false;
+  }
+}
+
+/**
+ * Remember that the floor at `url` did not answer, so the next hooks do not hold the agent again.
+ * 'timeout': it took the connection and stayed silent. 'down': it did not come up after a launch.
+ * The address is kept with it: a project that talks to another floor is not affected.
+ */
+function markUnreachable(url, kind, ms = 20_000) {
+  try {
+    ensureDir();
+    fs.writeFileSync(UNREACHABLE, JSON.stringify({ until: Date.now() + ms, url, kind }));
+  } catch {
+    /* a hook must not fail over this */
+  }
+}
+
+/** 'timeout' or 'down' while a mark for `url` is still fresh, else null. */
+function unreachableKind(url) {
+  try {
+    const mark = JSON.parse(fs.readFileSync(UNREACHABLE, 'utf8'));
+    const fresh = mark && mark.url === url && Date.now() < mark.until;
+    return fresh && (mark.kind === 'timeout' || mark.kind === 'down') ? mark.kind : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearUnreachable() {
+  try {
+    fs.unlinkSync(UNREACHABLE);
+  } catch {
+    /* nothing to clear */
   }
 }
 
@@ -47,4 +81,4 @@ function takeLaunchLock(staleMs = 20_000) {
   }
 }
 
-module.exports = { DIR, snooze, isSnoozed, takeLaunchLock };
+module.exports = { DIR, snooze, isSnoozed, markUnreachable, unreachableKind, clearUnreachable, takeLaunchLock };

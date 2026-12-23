@@ -22,6 +22,8 @@ import { readFileSync } from 'node:fs';
 import { appendFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { env } from '../shared/env.cjs';
 import { TERMINAL_HANDLE_RE } from '../adapters/common.mjs';
 import { seedEvents } from '../adapters/seed.mjs';
@@ -31,6 +33,20 @@ import { DEFAULT_OFFICE_NAME, validateOfficeName } from '../shared/officeName.js
 import { applyEvent, createState, normalizeEvent, sweep, PROTOCOL_VERSION } from '../shared/protocol.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
+const gzipAsync = promisify(gzip);
+// 읽지 않는 SSE 구독자에게 밀려 있어도 되는 양. 프레임이 문자열이라 writableLength는 글자 수로 센다.
+// 이 양을 SSE_STALL_MS 동안 계속 넘으면 끊는다. 큰 snapshot을 받는 중이거나 이벤트가 한꺼번에 온 구독자는 끊지 않는다.
+const SSE_BACKLOG_MAX = 1_000_000;
+const SSE_STALL_MS = 5_000;
+const GZIP_MIN = 1024;
+const GZIP_EXT = new Set(['.html', '.js', '.css', '.json', '.svg', '.txt']);
+// gzip;q=0은 받지 않겠다는 뜻이다.
+const acceptsGzip = (req) =>
+  String(req.headers['accept-encoding'] || '')
+    .split(',')
+    .some((part) => /^\s*(gzip|\*)\s*(;|$)/i.test(part) && !/;\s*q=0(\.0*)?\s*$/i.test(part));
+// err.status가 HTTP 오류 코드가 아니면 writeHead가 다시 예외를 내므로 400으로 바꾼다.
+const statusOf = (err) => (Number.isInteger(err?.status) && err.status >= 400 && err.status <= 599 ? err.status : 400);
 const MAX_BODY = 256 * 1024;
 const QUEUE_TTL_MS = 60_000;
 // 이유를 모르는 waiting을 입력 대기로 보는 기준 시간.
@@ -89,6 +105,9 @@ export function startServer({
   routesPath = env('ROUTES') || join(dirname(auditPath), 'routes.json'),
   // 시작할 때와, 닫기/지시 보내기가 터미널 핸들을 못 찾았을 때 다시 부르는 조회. 테스트가 갈아 끼운다.
   seedImpl = seedEvents,
+  // SSE 구독자를 끊는 기준. 테스트가 낮춰 쓴다.
+  sseBacklogMax = SSE_BACKLOG_MAX,
+  sseStallMs = SSE_STALL_MS,
 } = {}) {
   const loopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
   const adminList = listOf(admins);
@@ -108,10 +127,25 @@ export function startServer({
   }
   const state = createState();
   const clients = new Set();
+  // 요청에 실려 온 id로 찾을 때 쓴다. "__proto__" 같은 이름으로 Object.prototype을 읽지 않게 한다.
+  const agentOf = (id) => (Object.hasOwn(state.agents, id) ? state.agents[id] : undefined);
+
+  // 끊긴 화면은 EventSource가 다시 연결하고 snapshot으로 전체 상태를 다시 받는다.
+  const stalledSince = new WeakMap();
+  function sendFrame(res, frame) {
+    if (res.writableLength <= sseBacklogMax) stalledSince.delete(res);
+    else if (!stalledSince.has(res)) stalledSince.set(res, Date.now());
+    else if (Date.now() - stalledSince.get(res) >= sseStallMs) {
+      clients.delete(res);
+      res.destroy();
+      return;
+    }
+    res.write(frame);
+  }
 
   function broadcast(name, data) {
     const frame = `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of clients) res.write(frame);
+    for (const res of clients) sendFrame(res, frame);
   }
 
   /** 이미 앉은 직원은 방을 바꾸지 않는다. 새 메인 세션은 자리가 있는 첫 방에 앉힌다. */
@@ -165,7 +199,7 @@ export function startServer({
   // 닫기와 지시가 같이 쓰는 검사. 메인 세션만, 일하지 않을 때만, 터미널 핸들을 알 때만 통과한다.
   // 통과하면 { agent, handle } 를, 막히면 { reason } 을 돌려준다.
   function guardSession(id, doing) {
-    const agent = state.agents[id];
+    const agent = agentOf(id);
     if (!agent) return { reason: '직원을 찾지 못했어요' };
     if (agent.parent) return { reason: `서브에이전트는 ${doing}지 않아요` };
     const handle = terminals.get(id) || recoverHandle(id);
@@ -262,7 +296,7 @@ export function startServer({
     return false;
   }
   const agentInfo = (id) => {
-    const a = state.agents[id];
+    const a = agentOf(id);
     return { agent: id, name: a?.name, device: devices.get(id) || '' };
   };
 
@@ -412,7 +446,7 @@ export function startServer({
     if (removed.length) broadcast('removed', { agents: removed });
   }, 2000);
   const heartbeat = setInterval(() => {
-    for (const res of clients) res.write(': ping\n\n');
+    for (const res of clients) sendFrame(res, ': ping\n\n');
   }, 20000);
 
   async function readBody(req) {
@@ -443,31 +477,59 @@ export function startServer({
     res.end(JSON.stringify(body));
   }
 
+  // 파일 경로 -> { mtimeMs, ctimeMs, size, gz }. 파일이 바뀌지 않았으면 압축 결과를 다시 쓴다.
+  // 수정 시각을 고정하고 같은 크기로 덮어쓴 파일은 ctimeMs로 알아본다.
+  const gzipCache = new Map();
+  async function gzipped(file, info, body) {
+    const hit = gzipCache.get(file);
+    if (hit && hit.mtimeMs === info.mtimeMs && hit.ctimeMs === info.ctimeMs && hit.size === info.size) return hit.gz;
+    const gz = await gzipAsync(body);
+    gzipCache.set(file, { mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size, gz });
+    return gz;
+  }
+
   async function serveStatic(req, res) {
     const url = new URL(req.url, 'http://x');
     let path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '');
     let file = join(staticDir, path);
     if (!file.startsWith(staticDir)) return json(res, 403, { error: 'Forbidden' });
-    try {
-      const s = await stat(file);
-      if (s.isDirectory()) file = join(file, 'index.html');
-    } catch {
+    const statOrNull = (f) => stat(f).catch(() => null);
+    let info = await statOrNull(file);
+    if (info?.isDirectory()) {
+      file = join(file, 'index.html');
+      info = await statOrNull(file);
+    } else if (!info) {
       file = join(staticDir, 'index.html');
+      info = url.pathname.startsWith('/assets/') ? null : await statOrNull(file);
     }
+    // 배포 뒤 옛 탭이 요청한 옛 조각에 HTML을 돌려주면 안 된다.
+    if (!info && url.pathname.startsWith('/assets/')) return json(res, 404, { error: 'Not found' });
+    let body;
     try {
-      const body = await readFile(file);
-      const cache = file.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache';
-      res.writeHead(200, {
-        'Content-Type': MIME[extname(file)] || 'application/octet-stream',
-        'Cache-Control': cache,
-        // 검색엔진과 일반 봇 색인 차단. 실제 접근 제한은 구글 로그인(oauth2-proxy)이 한다.
-        'X-Robots-Tag': 'noindex, nofollow, noarchive',
-      });
-      res.end(body);
+      body = await readFile(file);
     } catch {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('AI Office server is running, but the web app is not built.\nRun `npm run build`, or use `npm run dev` while developing.\n');
+      return;
     }
+    const ext = extname(file);
+    const headers = {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': file.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+      // 검색엔진과 일반 봇 색인 차단. 실제 접근 제한은 구글 로그인(oauth2-proxy)이 한다.
+      'X-Robots-Tag': 'noindex, nofollow, noarchive',
+    };
+    if (GZIP_EXT.has(ext)) {
+      const vary = res.getHeader('Vary');
+      headers.Vary = vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding';
+      if (info && body.length >= GZIP_MIN && acceptsGzip(req)) {
+        body = await gzipped(file, info, body);
+        headers['Content-Encoding'] = 'gzip';
+      }
+    }
+    headers['Content-Length'] = body.length;
+    res.writeHead(200, headers);
+    res.end(body);
   }
 
   // ---- 토큰 인증. 프록시 헤더(x-forwarded-for 등)는 믿지 않는다.
@@ -504,7 +566,12 @@ export function startServer({
     }
     cors(req, res);
     if (req.method === 'OPTIONS') return res.writeHead(204).end();
-    const parsed = new URL(req.url, 'http://x');
+    let parsed;
+    try {
+      parsed = new URL(req.url, 'http://x');
+    } catch {
+      return json(res, 400, { error: 'Bad request' });
+    }
     const { pathname } = parsed;
     if (mainToken && !(pathname === '/health' && req.method === 'GET')) {
       const given = parsed.searchParams.get('token');
@@ -590,7 +657,7 @@ export function startServer({
           await audit(req, { ...agentInfo(id), kind: 'rename', result: `refused: ${reason}`, text: asked });
           return json(res, status, { ok: false, reason });
         };
-        const agent = state.agents[id];
+        const agent = agentOf(id);
         if (!agent) return refuse(404, '직원을 찾지 못했어요');
         if (agent.parent || agent.role !== 'Lead') return refuse(400, '메인 세션만 이름을 고칠 수 있어요');
         if (agent.status === 'offline') return refuse(400, '퇴사한 직원은 이름을 고칠 수 없어요');
@@ -654,10 +721,11 @@ export function startServer({
         ingest({ type: 'reset' });
         return json(res, 200, { ok: true });
       }
-      if (req.method === 'GET') return serveStatic(req, res);
+      if (req.method === 'GET') return await serveStatic(req, res);
       return json(res, 404, { error: 'Not found' });
     } catch (err) {
-      return json(res, err.status || 400, { error: err.message || 'Bad request' });
+      if (res.headersSent) return res.destroy();
+      return json(res, statusOf(err), { error: err.message || 'Bad request' });
     }
   });
 
@@ -667,7 +735,13 @@ export function startServer({
     machinePort === null
       ? null
       : createServer(async (req, res) => {
-          const { pathname, searchParams } = new URL(req.url, 'http://x');
+          let parsed;
+          try {
+            parsed = new URL(req.url, 'http://x');
+          } catch {
+            return json(res, 400, { error: 'Bad request' });
+          }
+          const { pathname, searchParams } = parsed;
           const route = `${req.method} ${pathname}`;
           if (!['POST /events', 'GET /close-queue', 'GET /health'].includes(route)) return json(res, 404, { error: 'Not found' });
           // 열어 두는 /health는 살아 있다는 사실 말고는 아무것도 알려 주지 않는다.
@@ -685,7 +759,8 @@ export function startServer({
             for (const raw of list.slice(0, 200)) if (ingest(raw)) accepted++;
             return json(res, accepted ? 202 : 400, { accepted, rejected: list.length - accepted });
           } catch (err) {
-            return json(res, err.status || 400, { error: err.message || 'Bad request' });
+            if (res.headersSent) return res.destroy();
+            return json(res, statusOf(err), { error: err.message || 'Bad request' });
           }
         });
 

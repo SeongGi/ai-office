@@ -21,6 +21,10 @@ export function createState() {
   return { teams: {}, agents: {}, seq: 0, updatedAt: 0 };
 }
 
+// state.teams, state.agents and state.left are plain objects, so a key such as
+// "__proto__" or "constructor" would reach Object.prototype.
+const isObjectKey = (key) => Object.hasOwn(Object.prototype, key);
+
 export function slug(value) {
   return String(value ?? '')
     .toLowerCase()
@@ -54,7 +58,7 @@ export function normalizeEvent(raw, now = Date.now()) {
   const agentRaw = typeof raw.agent === 'object' && raw.agent ? raw.agent : { id: raw.agent };
   let agentId = agentRaw.id != null ? String(agentRaw.id).slice(0, 128) : null;
   if (!agentId && type === 'meeting') agentId = SYSTEM_AGENT;
-  if (!agentId) return null;
+  if (!agentId || isObjectKey(agentId)) return null;
   if (type === 'meeting') {
     if (raw.meeting !== 'start' && raw.meeting !== 'end') return null;
     const ev = {
@@ -77,6 +81,10 @@ export function normalizeEvent(raw, now = Date.now()) {
 
   const teamRaw = typeof raw.team === 'object' && raw.team ? raw.team : { name: raw.team };
   const teamName = clip(teamRaw.name ?? teamRaw.id, 48);
+  const teamId = teamName ? slug(teamRaw.id ?? teamName) : undefined;
+  // slug() leaves "constructor" as is. The name goes too, or it would rename the fallback team.
+  const badTeam = teamId !== undefined && isObjectKey(teamId);
+  const parent = raw.parent != null ? String(raw.parent).slice(0, 128) : undefined;
 
   const ev = {
     type,
@@ -85,12 +93,12 @@ export function normalizeEvent(raw, now = Date.now()) {
     name: clip(raw.name ?? agentRaw.name, 40),
     role: clip(raw.role ?? agentRaw.role, 40),
     source: clip(raw.source ?? agentRaw.source, 32),
-    parent: raw.parent != null ? String(raw.parent).slice(0, 128) : undefined,
+    parent: isObjectKey(parent) ? undefined : parent,
     model: clip(raw.model, 64),
     cwd: clip(raw.cwd, 200),
     branch: clip(raw.branch, 80),
-    team: teamName ? slug(teamRaw.id ?? teamName) : undefined,
-    teamName,
+    team: badTeam ? undefined : teamId,
+    teamName: badTeam ? undefined : teamName,
     status: STATUSES.includes(raw.status) ? raw.status : undefined,
     activity: clip(raw.activity),
     tool: clip(raw.tool, 40),
@@ -108,7 +116,7 @@ export function normalizeEvent(raw, now = Date.now()) {
 
   if (raw.to != null) {
     const list = Array.isArray(raw.to) ? raw.to : [raw.to];
-    ev.to = list.filter((x) => x != null).map((x) => String(x).slice(0, 128)).slice(0, 16);
+    ev.to = list.filter((x) => x != null).map((x) => String(x).slice(0, 128)).filter((x) => !isObjectKey(x)).slice(0, 16);
   }
   // Adapters that only know "a subagent of type X under session Y" pass a hint.
   // The reducer binds the hint to a concrete desk (see resolveSubagent).
@@ -356,6 +364,7 @@ export function sweep(
 ) {
   const removed = [];
   if (state.meeting && now >= state.meeting.endsAt) delete state.meeting;
+  for (const [id, leftAt] of Object.entries(state.left ?? {})) if (now - leftAt >= LEFT_IGNORE_MS) delete state.left[id];
   for (const a of Object.values(state.agents)) {
     const age = now - a.lastSeen;
     if (
