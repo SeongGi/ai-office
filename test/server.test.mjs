@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { startServer } from '../server/index.mjs';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { connect } from 'node:net';
+import { connect, createServer as tcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -192,4 +192,25 @@ test('정적 파일: gzip 압축, Vary, 없는 assets는 404', async () => {
     assert.equal(route.status, 200);
     assert.equal(route.body.toString('utf8'), index);
   });
+});
+
+test('기계용 포트를 열지 못하면 이미 연 포트를 닫고 실패를 알린다', async () => {
+  const listenOn = (port) =>
+    new Promise((resolve, reject) => {
+      const s = tcpServer();
+      s.once('error', reject);
+      s.listen(port, '127.0.0.1', () => resolve(s));
+    });
+  const busy = await listenOn(0);
+  const probe = await listenOn(0);
+  const mainPort = probe.address().port;
+  await new Promise((r) => probe.close(r));
+  await assert.rejects(
+    startServer({ port: mainPort, machinePort: busy.address().port, token: 'tt', log: () => {}, seed: false }),
+    (err) => err.code === 'EADDRINUSE' && err.port === busy.address().port,
+  );
+  // 메인 포트가 다시 비어 있다.
+  const again = await listenOn(mainPort);
+  await new Promise((r) => again.close(r));
+  await new Promise((r) => busy.close(r));
 });

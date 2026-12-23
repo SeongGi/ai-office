@@ -148,7 +148,7 @@ const STORIES = {
       [18.4, ev({ type: 'message', agent: 'ledger', to: 'cipher', text: 'Thanks, wiring it up' })],
       [19.4, `${night}; __floor.focusTeam('checkout-redesign')`],
       [19.5, say('Day shift. Night shift.')],
-      [20.4, `if (__floor.controls) { __floor.controls.autoRotate = true; __floor.controls.autoRotateSpeed = 1.4; }`],
+      [20.4, `__floor.controls.autoRotate = true; __floor.controls.autoRotateSpeed = 1.4`],
       [21.8, hush],
       [21.9, on('outro')],
     ],
@@ -181,8 +181,8 @@ const STORIES = {
       [42.9, say('And they raise a hand when they need you.')],
       [49.9, `${night}; __floor.frameAll()`],
       [49.9, say('Day shift. Night shift.', 'Desk lamps and monitors glow after dark.')],
-      [53.4, `if (__floor.controls) { __floor.controls.autoRotate = true; __floor.controls.autoRotateSpeed = 0.6; }`],
-      [57.4, `if (__floor.controls) __floor.controls.autoRotate = false`],
+      [53.4, `__floor.controls.autoRotate = true; __floor.controls.autoRotateSpeed = 0.6`],
+      [57.4, `__floor.controls.autoRotate = false`],
       [57.4, `${hush}; __hud.openSheet()`],
       [57.4, say('Works with Claude Code, Codex, Cursor, or anything that speaks HTTP.')],
       [60.0, `document.querySelector('.tab[data-tab="codex"]').click()`],
@@ -280,7 +280,7 @@ app.whenReady().then(async () => {
   const done = ff ? new Promise((r) => ff.on('close', r)) : Promise.resolve(0);
   const write = (buf) => new Promise((r) => (ff.stdin.write(buf) ? r() : ff.stdin.once('drain', r)));
 
-  await win.loadURL(`http://127.0.0.1:${PORT}/?demo&stats&rec`);
+  await win.loadURL(`http://127.0.0.1:${PORT}/?demo&stats&rec&view=3d`);
   const js = (code) => win.webContents.executeJavaScript(code);
   await win.webContents.insertCSS(OVERLAY_CSS);
   await js(`(() => { const d = document.createElement('div'); d.id = 'rec'; d.innerHTML = ${JSON.stringify(story.overlay)}; document.body.append(d);

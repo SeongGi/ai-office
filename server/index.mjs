@@ -177,6 +177,24 @@ export function startServer({
   // 세션 id -> Orca 터미널 핸들, 세션 id -> 기기 이름. 화면에는 내보내지 않는다.
   const terminals = new Map();
   const devices = new Map();
+  // 터미널과 기기는 같이 기억하고 같이 잊는다. 터미널만 남으면 다른 기기의 세션을 이 기기의 터미널로 잘못 보고 지시를 보낸다.
+  function rememberRoute(id, terminal, device) {
+    if (terminal !== undefined) {
+      terminals.delete(id);
+      terminals.set(id, terminal);
+    }
+    if (device !== undefined) {
+      devices.delete(id);
+      devices.set(id, device);
+    }
+    for (const map of [terminals, devices]) {
+      while (map.size > routesMax) {
+        const oldest = map.keys().next().value;
+        terminals.delete(oldest);
+        devices.delete(oldest);
+      }
+    }
+  }
   // 다른 기기가 소유한 세션의 닫기와 지시 요청(kind: 'close' | 'prompt'). 그 기기의 close-agent가 가져가 실행한다.
   let closeQueue = [];
   const pruneQueue = (now = Date.now()) => {
@@ -190,8 +208,7 @@ export function startServer({
     try {
       for (const ev of seedImpl()) {
         if (ev.agent !== id || !ev.terminal) continue;
-        remember(terminals, id, ev.terminal, routesMax);
-        if (ev.device) remember(devices, id, ev.device, routesMax);
+        rememberRoute(id, ev.terminal, ev.device || undefined);
         return ev.terminal;
       }
     } catch (err) {
@@ -315,10 +332,10 @@ export function startServer({
   // 둘 다 삽입 순서대로 500개까지만 두고, 넘치면 오래된 것부터 지운다.
   const customNames = new Map();
   const hookNames = new Map();
-  function remember(map, id, name, max = NAMES_MAX) {
+  function remember(map, id, name) {
     map.delete(id);
     map.set(id, name);
-    while (map.size > max) map.delete(map.keys().next().value);
+    while (map.size > NAMES_MAX) map.delete(map.keys().next().value);
   }
   try {
     const saved = JSON.parse(readFileSync(namesPath, 'utf8'));
@@ -383,10 +400,10 @@ export function startServer({
   try {
     const saved = JSON.parse(readFileSync(routesPath, 'utf8'));
     for (const [id, h] of Object.entries(saved?.terminals ?? {})) {
-      if (typeof h === 'string' && TERMINAL_HANDLE_RE.test(h)) remember(terminals, id.slice(0, 128), h, routesMax);
+      if (typeof h === 'string' && TERMINAL_HANDLE_RE.test(h)) rememberRoute(id.slice(0, 128), h, undefined);
     }
     for (const [id, d] of Object.entries(saved?.devices ?? {})) {
-      if (typeof d === 'string' && d.length <= 48) remember(devices, id.slice(0, 128), d, routesMax);
+      if (typeof d === 'string' && d.length <= 48) rememberRoute(id.slice(0, 128), undefined, d);
     }
   } catch {
     // 파일이 없거나 깨졌으면 빈 채로 시작한다. 세션이 다시 훅을 보내면 채워진다.
@@ -419,24 +436,23 @@ export function startServer({
   function ingest(raw) {
     // rename은 관리자 길(POST /rename)로만 만든다. 바깥 이벤트로는 받지 않는다.
     if (raw && raw.type === 'rename') return false;
-    let routesChanged = false;
-    // 화면 상태가 쓰는 id와 같은 길이로 자른다(normalizeEvent). 소식을 보낸 세션은 가장 새것이 된다.
-    const routeId = raw && typeof raw.agent === 'string' && raw.agent ? raw.agent.slice(0, 128) : null;
-    if (routeId && typeof raw.terminal === 'string' && TERMINAL_HANDLE_RE.test(raw.terminal)) {
-      if (terminals.get(routeId) !== raw.terminal) routesChanged = true;
-      remember(terminals, routeId, raw.terminal, routesMax);
-    }
-    if (routeId && typeof raw.device === 'string' && raw.device.length <= 48) {
-      if (devices.get(routeId) !== raw.device) routesChanged = true;
-      remember(devices, routeId, raw.device, routesMax);
-    }
-    if (routesChanged) saveRoutes();
-    return applyAndBroadcast(raw, (ev) => {
+    const applied = applyAndBroadcast(raw, (ev) => {
       if (!ev.name || !ev.agent || ev.parent || ev.subagent) return;
       if (!DEFAULT_NAMES.has(ev.name)) remember(hookNames, ev.agent, ev.name);
       const custom = customNames.get(ev.agent);
       if (custom) ev.name = custom;
     });
+    // 받아들인 이벤트의 연결만 기억한다. 거절된 이벤트가 다른 세션의 연결을 밀어내면 안 된다.
+    // id는 화면 상태와 같은 길이로 자른다(normalizeEvent). 소식을 보낸 세션은 가장 새것이 된다.
+    const routeId = applied && typeof raw.agent === 'string' && raw.agent ? raw.agent.slice(0, 128) : null;
+    if (routeId) {
+      const terminal = typeof raw.terminal === 'string' && TERMINAL_HANDLE_RE.test(raw.terminal) ? raw.terminal : undefined;
+      const device = typeof raw.device === 'string' && raw.device.length <= 48 ? raw.device : undefined;
+      const changed = (terminal !== undefined && terminals.get(routeId) !== terminal) || (device !== undefined && devices.get(routeId) !== device);
+      if (terminal !== undefined || device !== undefined) rememberRoute(routeId, terminal, device);
+      if (changed) saveRoutes();
+    }
+    return applied;
   }
 
   if (seed) {
@@ -770,7 +786,14 @@ export function startServer({
           }
         });
 
-  return new Promise((resolvePromise, reject) => {
+  return new Promise((resolvePromise, rejectPromise) => {
+    // 포트를 열지 못하면 타이머와 이미 연 포트를 남기지 않는다.
+    const reject = (err) => {
+      clearInterval(sweeper);
+      clearInterval(heartbeat);
+      if (server.listening) server.close();
+      rejectPromise(err);
+    };
     server.once('error', reject);
     server.listen(port, host, () => {
       log(`AI Office is live at http://${host === '0.0.0.0' ? 'localhost' : host}:${port}${mainToken ? ' (토큰 인증 켜짐)' : proxyGate ? ' (프록시 로그인 신뢰)' : ''}`);

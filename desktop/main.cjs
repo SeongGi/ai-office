@@ -38,7 +38,9 @@ if (!app.requestSingleInstanceLock()) {
   async function serverIsUp(timeoutMs = 600) {
     try {
       const res = await fetch(`http://127.0.0.1:${PORT}/health`, { signal: AbortSignal.timeout(timeoutMs) });
-      return res.ok;
+      // 같은 포트의 다른 프로그램이 200을 주는 경우를 AI Office 서버로 보지 않는다.
+      const body = res.ok ? await res.json().catch(() => null) : null;
+      return body?.ok === true && typeof body.version === 'number';
     } catch {
       return false;
     }
@@ -52,7 +54,7 @@ if (!app.requestSingleInstanceLock()) {
       floor = await startServer({ port: PORT, log: () => {} });
     } catch (err) {
       // 포트를 이미 쓰고 있다. 느리게 답한 AI Office 서버라면 그 서버를 창에 띄우면 된다.
-      if (err?.code === 'EADDRINUSE' && (await serverIsUp(2500))) return;
+      if (err?.code === 'EADDRINUSE' && err.port === PORT && (await serverIsUp(2500))) return;
       throw err;
     }
   }
@@ -152,7 +154,8 @@ if (!app.requestSingleInstanceLock()) {
       } catch {
         /* 종료 중이므로 무시한다 */
       }
-      app.relaunch();
+      // 훅이 띄웠다는 표시는 넘기지 않는다. 사람이 고른 뒤의 실행이므로 실패하면 알려야 한다.
+      app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--from-hook') });
       app.exit(0);
     }
     return result;
@@ -218,7 +221,7 @@ if (!app.requestSingleInstanceLock()) {
       // 서버를 띄우지 못하면 창도 상태 막대 아이콘도 없이 프로세스만 남는다. 이유를 알리고 끝낸다.
       // 훅이 띄운 경우에는 일할 때마다 알림이 뜨지 않도록 조용히 끝낸다.
       if (!startedByHook) {
-        const why = err?.code === 'EADDRINUSE' ? `Port ${PORT} is already in use by another program. Quit that program, or set AI_OFFICE_PORT to a free port.` : String(err?.message || err);
+        const why = err?.code === 'EADDRINUSE' ? `Port ${err.port ?? PORT} is already in use by another program. Quit that program, or choose a free port (AI_OFFICE_PORT, AI_OFFICE_MACHINE_PORT).` : String(err?.message || err);
         dialog.showErrorBox('AI Office could not start', why);
       }
       app.exit(1);
