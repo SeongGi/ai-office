@@ -7,6 +7,7 @@ const { stateDir } = require('../shared/env.cjs');
 const DIR = stateDir();
 const SNOOZE = path.join(DIR, 'snoozed-until');
 const LOCK = path.join(DIR, 'launch.lock');
+const UNREACHABLE = path.join(DIR, 'unreachable-until');
 
 function ensureDir() {
   fs.mkdirSync(DIR, { recursive: true });
@@ -21,6 +22,24 @@ function snooze(hours) {
 function isSnoozed() {
   try {
     return Date.now() < Number(fs.readFileSync(SNOOZE, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+/** Stop hooks from waiting on a server that just failed to answer, for `ms`. */
+function markUnreachable(ms = 20_000) {
+  try {
+    ensureDir();
+    fs.writeFileSync(UNREACHABLE, String(Date.now() + ms));
+  } catch {
+    /* a hook must not fail over this */
+  }
+}
+
+function isUnreachable() {
+  try {
+    return Date.now() < Number(fs.readFileSync(UNREACHABLE, 'utf8'));
   } catch {
     return false;
   }
@@ -47,4 +66,4 @@ function takeLaunchLock(staleMs = 20_000) {
   }
 }
 
-module.exports = { DIR, snooze, isSnoozed, takeLaunchLock };
+module.exports = { DIR, snooze, isSnoozed, markUnreachable, isUnreachable, takeLaunchLock };

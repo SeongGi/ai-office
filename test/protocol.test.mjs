@@ -206,3 +206,33 @@ test('the hook installer lists PostToolUseFailure with a matcher', async () => {
   assert.match(src, /'PostToolUseFailure'/);
   assert.match(src, /e === 'PostToolUseFailure'/);
 });
+
+test('Object.prototype의 이름은 id로 받지 않는다', () => {
+  const s = createState();
+  for (const agent of ['__proto__', 'constructor', 'toString']) {
+    assert.equal(normalizeEvent({ type: 'status', agent, status: 'working' }), null, agent);
+    run(s, { type: 'status', agent, status: 'working' });
+  }
+  assert.equal(({}).status, undefined);
+
+  const ev = normalizeEvent({ type: 'message', agent: 'a', parent: '__proto__', to: ['__proto__', 'b', 'toString'], team: 'constructor' });
+  assert.equal(ev.parent, undefined);
+  assert.deepEqual(ev.to, ['b']);
+  assert.equal(ev.team, undefined);
+  assert.equal(ev.teamName, undefined);
+  applyEvent(s, ev);
+  assert.deepEqual(Object.keys(s.agents).sort(), ['a', 'b']);
+  assert.deepEqual(Object.keys(s.teams), ['default']);
+});
+
+test('sweep은 6시간이 지난 퇴사 기록을 지운다', () => {
+  const s = createState();
+  const t = 1_000_000;
+  const sixHours = 6 * 60 * 60_000;
+  run(s, { type: 'join', agent: 'l1', team: 't', ts: t });
+  run(s, { type: 'leave', agent: 'l1', ts: t });
+  sweep(s, t + sixHours - 1);
+  assert.equal(s.left.l1, t);
+  sweep(s, t + sixHours);
+  assert.equal(Object.hasOwn(s.left, 'l1'), false);
+});

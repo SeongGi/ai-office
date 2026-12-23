@@ -93,20 +93,23 @@ async function healthy() {
  * Send events; if the floor is not running, open the desktop app and resend.
  * Guarded so it never spams windows: one launcher at a time (lock file), a
  * snooze after "Quit", and AI_OFFICE_AUTOLAUNCH=0 to turn it off.
+ * A failure is remembered for a while so the next hooks do not wait again.
  */
 async function postOrLaunch(events) {
   if (!events.length) return;
+  const { isSnoozed, takeLaunchLock, isUnreachable, markUnreachable } = require('../desktop/state.cjs');
+  if (isUnreachable()) return;
   try {
     await post(events);
     return;
   } catch {
     /* not running (or slow); fall through */
   }
-  if (!IS_LOCAL || env('AUTOLAUNCH') === '0') return;
-  const { isSnoozed, takeLaunchLock } = require('../desktop/state.cjs');
-  if (isSnoozed()) return;
-  if (takeLaunchLock()) await openApp({ fromHook: true });
-  // Wait for the floor (ours or one another hook is starting), then resend.
+  if (!IS_LOCAL || env('AUTOLAUNCH') === '0' || isSnoozed()) return markUnreachable();
+  // Another hook is already opening the floor: do not wait for it.
+  if (!takeLaunchLock()) return markUnreachable(3_000);
+  await openApp({ fromHook: true });
+  // Wait for the floor, then resend.
   for (let i = 0; i < 35; i++) {
     await sleep(100);
     if (await healthy()) {
@@ -114,6 +117,7 @@ async function postOrLaunch(events) {
       return;
     }
   }
+  markUnreachable();
 }
 
 function findChromium() {
