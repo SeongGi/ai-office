@@ -50,6 +50,7 @@ function runHook(home, url, payload) {
 
 const TOOL = { hook_event_name: 'PreToolUse', session_id: 'sess1234', cwd: '/x/shop', tool_name: 'Bash', tool_input: { command: 'ls' } };
 const START = { hook_event_name: 'SessionStart', session_id: 'sess1234', cwd: '/x/shop' };
+const PROMPT = { hook_event_name: 'UserPromptSubmit', session_id: 'sess1234', cwd: '/x/shop', prompt: '로그인 고쳐 줘' };
 
 /** 연결은 받고 답하지 않는 서버. */
 async function silentServer() {
@@ -84,7 +85,7 @@ async function countingServer() {
   return { bodies, url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)) };
 }
 
-test('응답 없는 서버: 도구 이벤트는 첫 훅만 보내고 세션 시작은 표시가 있어도 보낸다', async () => {
+test('응답 없는 서버: 도구 이벤트는 첫 훅만 보내고 세션 시작과 질문은 표시가 있어도 보낸다', async () => {
   const silent = await silentServer();
   const home = tempHome();
   try {
@@ -94,6 +95,8 @@ test('응답 없는 서버: 도구 이벤트는 첫 훅만 보내고 세션 시�
     assert.equal(silent.sockets.length, 1, '둘째 도구 훅은 연결하지 않아야 한다');
     assert.equal((await runHook(home, silent.url, START)).code, 0);
     assert.equal(silent.sockets.length, 2, '세션 시작은 표시가 있어도 보내야 한다');
+    assert.equal((await runHook(home, silent.url, PROMPT)).code, 0);
+    assert.equal(silent.sockets.length, 3, '질문은 표시가 있어도 보내야 한다');
   } finally {
     await silent.close();
   }

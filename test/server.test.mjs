@@ -120,7 +120,12 @@ test('읽지 않는 SSE 구독자는 끊고 읽는 구독자는 둔다', async (
       let overAt = 0;
       const deadline = Date.now() + 10_000;
       while (!stuck.side.destroyed && Date.now() < deadline) {
-        floor.ingest({ type: 'status', agent: 'a', status: 'working', activity: long, text: long, lastReply: long });
+        // 상한을 넘기 전에는 여러 개씩 보내 소켓 버퍼가 큰 환경에서도 빨리 채운다.
+        for (let n = overAt ? 1 : 20; n > 0 && !overAt; n--) {
+          floor.ingest({ type: 'status', agent: 'a', status: 'working', activity: long, text: long, lastReply: long });
+          if (stuck.side.writableLength > 256 * 1024) break;
+        }
+        if (overAt) floor.ingest({ type: 'status', agent: 'a', status: 'working', activity: long, text: long, lastReply: long });
         if (!overAt && stuck.side.writableLength > 256 * 1024) {
           overAt = Date.now();
           assert.equal(stuck.side.destroyed, false, '상한을 넘자마자 끊었다');
