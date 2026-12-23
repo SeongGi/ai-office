@@ -1,7 +1,7 @@
 import { AdditiveBlending, Group, Mesh, MeshBasicMaterial, PlaneGeometry } from 'three';
 import type { Agent } from '../../shared/protocol';
 import { clay, G } from './materials';
-import { Kit } from './kit';
+import { disposeKitGeometries, Kit } from './kit';
 import { NOTE_COLORS, plantSmall, rand, reseed } from './props';
 import { posterMaterial } from './textures';
 import { hash } from './palette';
@@ -221,6 +221,7 @@ export class Workstation {
     this.screen.dispose();
     screenMats.delete(this.screenMat);
     this.screenMat.dispose();
+    disposeKitGeometries(this.root);
     this.root.removeFromParent();
   }
 }

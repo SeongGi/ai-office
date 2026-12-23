@@ -56,7 +56,7 @@ import { setNightGlow, setServerLeds } from './props';
 import { applyThemeToMaterials } from './materials';
 import { prefersReducedMotion } from './motion';
 import { REC } from './quality';
-import { PALETTES, teamAccent, type ThemeName } from './palette';
+import { PALETTES, teamAccentCss, type ThemeName } from './palette';
 import { redrawLogo } from './textures';
 import { TeamRoom } from './TeamRoom';
 import { setDeskLamps, Workstation } from './Workstation';
@@ -624,8 +624,10 @@ export class World {
     const b = to.character.headWorld();
     from.character.lookAtWorld(b, 2.6, true);
     this.cb.onMessage(effect.from, effect.to, effect.text);
+    // A hidden tab gets no animation frames, so letters would only pile up.
+    if (document.hidden) return;
     const team = this.state?.teams[from.team];
-    const color = team ? teamAccent(team.hue).getStyle() : '#ff5f2e';
+    const color = team ? teamAccentCss(team.hue) : '#ff5f2e';
     this.courier.send(a.add(new Vector3(0, 0.35, 0)), b.add(new Vector3(0, 0.35, 0)), color, this.reduced, () => {
       to.character.lookAtWorld(from.character.headWorld(), 1.8);
       this.courier.ripple(to.character.root.getWorldPosition(new Vector3()), color);
@@ -972,6 +974,7 @@ export class World {
     if (next !== this.pixelRatio) {
       this.pixelRatio = next;
       this.renderer.setPixelRatio(next);
+      this.composer.setPixelRatio(next);
       this.resize();
     }
   }

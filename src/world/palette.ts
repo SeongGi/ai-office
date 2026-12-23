@@ -1,4 +1,3 @@
-import { Color } from 'three';
 import type { Status } from '../../shared/protocol';
 
 export type ThemeName = 'light' | 'dark';
@@ -142,13 +141,32 @@ export function looksFor(id: string) {
   };
 }
 
-export function teamColor(hue: number, theme: ThemeName) {
-  const p = PALETTES[theme];
-  return new Color().setHSL(hue / 360, p.carpetSaturation, p.carpetLightness);
+/** Same formula as three's `hue2rgb`. */
+function hue2rgb(p: number, q: number, t: number) {
+  if (t < 0) t += 1;
+  if (t > 1) t -= 1;
+  if (t < 1 / 6) return p + (q - p) * 6 * t;
+  if (t < 1 / 2) return q;
+  if (t < 2 / 3) return p + (q - p) * 6 * (2 / 3 - t);
+  return p;
 }
 
-export function teamAccent(hue: number) {
-  return new Color().setHSL(hue / 360, 0.62, 0.55);
+/**
+ * `teamAccent(hue).getStyle()` (teamColors.ts) as a string without three, so the
+ * 2D first load does not pull it in. three reads the HSL as linear RGB and
+ * writes sRGB; the exponent is three's own 0.41666, not 1 / 2.4.
+ */
+export function teamAccentCss(hue: number): string {
+  const h = (((hue / 360) % 1) + 1) % 1;
+  const s = 0.62;
+  const l = 0.55;
+  const p = l <= 0.5 ? l * (1 + s) : l + s - l * s;
+  const q = 2 * l - p;
+  const channel = (t: number) => {
+    const c = hue2rgb(q, p, t);
+    return Math.round((c < 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 0.41666) - 0.055) * 255);
+  };
+  return `rgb(${channel(h + 1 / 3)},${channel(h)},${channel(h - 1 / 3)})`;
 }
 
 export function sourceLabel(source: string) {

@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, Color, Euler, Group, Material, Matrix4, Mesh, MeshStandardMaterial, Quaternion, Vector3 } from 'three';
+import { BufferAttribute, BufferGeometry, Color, Euler, Group, Material, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, Vector3 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 interface Piece {
@@ -119,10 +119,15 @@ export class Kit {
   }
 }
 
-/** Dispose the merged geometries a Kit produced (materials are shared). */
-export function disposeKit(group: Group) {
-  group.traverse((o) => {
+/** Dispose the merged geometries Kits produced anywhere under `root`, leaving the scene graph as it is. */
+export function disposeKitGeometries(root: Object3D) {
+  root.traverse((o) => {
     if (o instanceof Mesh && o.userData.kit) o.geometry.dispose();
   });
+}
+
+/** Dispose the merged geometries a Kit produced (materials are shared). */
+export function disposeKit(group: Group) {
+  disposeKitGeometries(group);
   group.removeFromParent();
 }

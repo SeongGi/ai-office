@@ -1,5 +1,5 @@
 import { BoxGeometry, CanvasTexture, Group, Mesh, MeshBasicMaterial, Object3D, RingGeometry, Sprite, SpriteMaterial, TorusGeometry, Vector3, type Material } from 'three';
-import { Kit } from './kit';
+import { disposeKitGeometries, Kit } from './kit';
 import type { Agent, Status } from '../../shared/protocol';
 import { clay, G } from './materials';
 import { catFurFor, looksFor, shirtFor, STATUS_COLORS } from './palette';
@@ -882,6 +882,7 @@ export class Character {
     this.statusMat.dispose();
     this.bubbleMat?.dispose();
     (this.selectRing.material as Material).dispose();
+    disposeKitGeometries(this.root);
     this.root.removeFromParent();
   }
 }

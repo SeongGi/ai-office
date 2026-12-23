@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { rolldown } from 'rolldown';
+import { Color } from 'three';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let M;
@@ -128,4 +129,11 @@ test('카메라: grab하면 비행이 끊긴다', () => {
   c.grab();
   assert.equal(c.flying, false);
   assert.equal(c.update(1 / 60), false);
+});
+
+test('색: teamAccentCss는 three의 teamAccent 문자열과 글자까지 같다', () => {
+  const hues = [...Array.from({ length: 360 }, (_, i) => i), -390, -30, 360, 400, 725];
+  for (const hue of hues) {
+    assert.equal(M.teamAccentCss(hue), new Color().setHSL(hue / 360, 0.62, 0.55).getStyle(), `hue ${hue}`);
+  }
 });
