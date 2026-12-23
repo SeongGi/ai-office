@@ -97,6 +97,13 @@ const SHIRTS = ['#3d5a80', '#e07a5f', '#81b29a', '#f2cc8f', '#6d597a', '#457b9d'
 const SKIN = ['#f1c7a5', '#e0ac85', '#c68863', '#9c6644', '#7a4a2e', '#f6d5bd', '#d9a066'];
 const HAIR = ['#1f1a17', '#3b2a20', '#6b4423', '#a5682a', '#d9b26f', '#b6b6b6', '#2f2f3a', '#7c2d12'];
 
+const CHAIR_FABRICS = ['#2d3340', '#3a4a5c', '#4a3f4f', '#2f4a45'];
+
+/** Chair fabric for a hash. `>>>` keeps large hashes positive; `>>` made them negative and the colour undefined. */
+export function chairFabric(h: number) {
+  return CHAIR_FABRICS[(h >>> 5) % CHAIR_FABRICS.length];
+}
+
 export function hash(value: string) {
   let h = 2166136261;
   for (let i = 0; i < value.length; i++) {

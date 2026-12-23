@@ -4,7 +4,7 @@ import { clay, G } from './materials';
 import { disposeKitGeometries, Kit } from './kit';
 import { NOTE_COLORS, plantSmall, rand, reseed } from './props';
 import { posterMaterial } from './textures';
-import { hash } from './palette';
+import { chairFabric, hash } from './palette';
 import { Screen, sideScreenMaterial } from './Screen';
 import { makeCanvas } from './text';
 import type { Seat } from './layout';
@@ -95,14 +95,14 @@ export class Workstation {
       k.add(G.rbox(0.18, 0.02, 0.12, 0.008), dark, 0, 0.01, 0);
       k.add(G.rbox(0.04, 0.18, 0.03, 0.01), dark, 0, 0.1, -0.02);
       k.add(G.rbox(0.5, 0.33, 0.03, 0.015), screenOff, 0, 0.33, 0);
-      k.add(new PlaneGeometry(0.46, 0.29), sideScreenMaterial(h >> 3), 0, 0.33, 0.017, { cast: false });
+      k.add(new PlaneGeometry(0.46, 0.29), sideScreenMaterial(h >>> 3), 0, 0.33, 0.017, { cast: false });
       k.pop();
     } else if (h % 5 === 2) {
       // An open laptop to the side
       k.push(0.48, DESK_H + 0.025, 0.02, -0.35);
       k.add(G.rbox(0.32, 0.015, 0.22, 0.008), metal, 0, 0.008, 0);
       k.add(G.rbox(0.32, 0.21, 0.01, 0.008), metal, 0, 0.11, -0.11, { rx: -0.25 });
-      k.add(new PlaneGeometry(0.28, 0.17), sideScreenMaterial((h >> 3) + 1), 0, 0.112, -0.103, { rx: -0.25, cast: false });
+      k.add(new PlaneGeometry(0.28, 0.17), sideScreenMaterial((h >>> 3) + 1), 0, 0.112, -0.103, { rx: -0.25, cast: false });
       k.pop();
     }
 
@@ -175,7 +175,7 @@ export class Workstation {
 
     // Chair: seat, back, armrests, gas lift, star base with casters.
     const ck = new Kit();
-    const fabric = clay(['#2d3340', '#3a4a5c', '#4a3f4f', '#2f4a45'][(h >> 5) % 4]);
+    const fabric = clay(chairFabric(h));
     ck.add(G.rbox(0.5, 0.08, 0.46, 0.04), fabric, 0, 0.46, 0.04);
     ck.add(G.rbox(0.48, 0.52, 0.07, 0.05), fabric, 0, 0.8, 0.29, { rx: 0.08 });
     for (const sx of [-1, 1]) {
