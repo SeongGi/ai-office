@@ -31,6 +31,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { Agent, Effect, WorldState } from '../../shared/protocol';
+import { FramePacer, SETTLE_MS } from '../core/framePacer';
 import { Character, findAgentId, PICK_LAYER } from './Character';
 import { Courier } from './Courier';
 import { computeLayout, ELEVATOR, SeatBook, toLocal, toWorld, type AmenityKind, type BuildingLayout, type RoomLayout } from './layout';
@@ -109,6 +110,10 @@ export class World {
   private ground: Mesh;
   private groundMat: MeshStandardMaterial;
   private courier = new Courier();
+  private pacer = new FramePacer();
+  /** Where the camera was at the last change the controls reported. */
+  private seenPosition = new Vector3();
+  private seenTarget = new Vector3();
   private rooms = new Map<string, TeamRoom>();
   private agents = new Map<string, Seated>();
   /** When each agent's status last became idle (performance.now), for the lounge rule. */
@@ -211,6 +216,7 @@ export class World {
     this.controls.mouseButtons = { LEFT: MOUSE.PAN, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.ROTATE };
     this.controls.touches = { ONE: TOUCH.PAN, TWO: TOUCH.DOLLY_ROTATE };
     this.controls.addEventListener('start', () => {
+      this.pacer.wake(performance.now());
       // The user grabbed the camera: hand control over immediately.
       this.userDriving = true;
       this.flight = null;
@@ -220,6 +226,14 @@ export class World {
       this.autoFrame = false;
     });
     this.controls.addEventListener('end', () => (this.userDriving = false));
+    // Also fires while damping still slides the camera after a drag. At the zoom limits the controls report a
+    // change on every frame from rounding alone, so only a camera that really moved counts.
+    this.controls.addEventListener('change', () => {
+      const moved = this.camera.position.distanceToSquared(this.seenPosition) + this.controls.target.distanceToSquared(this.seenTarget);
+      this.seenPosition.copy(this.camera.position);
+      this.seenTarget.copy(this.controls.target);
+      if (moved > 1e-6) this.pacer.wake(performance.now());
+    });
 
     const size = new Vector2();
     this.renderer.getDrawingBufferSize(size);
@@ -249,6 +263,7 @@ export class World {
   // ---------------------------------------------------------------- theme
 
   setTheme(theme: ThemeName) {
+    this.pacer.wake(performance.now());
     this.theme = theme;
     const p = PALETTES[theme];
     this.scene.background = skyTexture(p.skyHorizon, p.sky);
@@ -315,7 +330,8 @@ export class World {
     const instant = this.instantNext;
     this.instantNext = false;
     this.plan = computeLayout(state, this.book);
-    this.building.update(this.plan);
+    // A rebuilt section means the layout changed: desks and seated cats move to their new places.
+    if (this.building.update(this.plan)) this.pacer.wake(performance.now());
 
     // Rooms
     for (const [id, room] of this.layout) {
@@ -637,6 +653,7 @@ export class World {
   // ---------------------------------------------------------------- selection & camera
 
   setSelected(id: string | null) {
+    this.pacer.wake(performance.now());
     if (this.selected) this.agents.get(this.selected)?.character.setSelected(false);
     this.selected = id;
     if (id) {
@@ -646,6 +663,7 @@ export class World {
   }
 
   focusAgent(id: string) {
+    this.pacer.wake(performance.now());
     const s = this.agents.get(id);
     if (!s) return;
     // Someone chose what to look at: stop re-framing on their behalf.
@@ -660,6 +678,7 @@ export class World {
   }
 
   focusTeam(id: string) {
+    this.pacer.wake(performance.now());
     const r = this.rooms.get(id);
     if (!r) return;
     this.autoFrame = false;
@@ -667,7 +686,8 @@ export class World {
     const c = r.center;
     const target = new Vector3(c.x, 0.6, c.z);
     const dir = new Vector3(0.55, 0.85, 1).normalize();
-    const dist = this.fitDistance([{ x: c.x, z: c.z, w, d }], target, dir, 0.92);
+    // Past the zoom limit the controls pull the camera back every frame and the flight never lands.
+    const dist = Math.min(this.controls.maxDistance, this.fitDistance([{ x: c.x, z: c.z, w, d }], target, dir, 0.92));
     this.flyTo(target, target.clone().add(dir.multiplyScalar(dist)), null);
   }
 
@@ -728,6 +748,7 @@ export class World {
   }
 
   frameAll(instant = false) {
+    this.pacer.wake(performance.now());
     const b = this.footprint();
     this.framedKey = `${b.w.toFixed(1)}x${b.d.toFixed(1)}`;
     this.autoFrame = true;
@@ -735,7 +756,7 @@ export class World {
     // Portrait: look more head-on so the stacked rooms run up the screen.
     const dir = (this.portrait ? new Vector3(0.15, 1.5, 1) : new Vector3(0.55, 0.95, 1)).normalize();
     const dist = this.fitDistance([{ x: b.cx, z: b.cz, w: b.w, d: b.d }], target, dir, 0.97);
-    const position = target.clone().add(dir.multiplyScalar(Math.max(dist, 12)));
+    const position = target.clone().add(dir.multiplyScalar(Math.min(this.controls.maxDistance, Math.max(dist, 12))));
     if (instant) {
       this.controls.target.copy(target);
       this.camera.position.copy(position);
@@ -801,12 +822,16 @@ export class World {
   private bindPointer() {
     const el = this.renderer.domElement;
     el.addEventListener('pointermove', (e) => {
+      this.pacer.wake(performance.now());
       const r = el.getBoundingClientRect();
       this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
       this.pointerDirty = true;
     });
     el.addEventListener('pointerleave', () => this.setHover(null));
-    el.addEventListener('pointerdown', (e) => this.downAt.set(e.clientX, e.clientY));
+    el.addEventListener('pointerdown', (e) => {
+      this.pacer.wake(performance.now());
+      this.downAt.set(e.clientX, e.clientY);
+    });
     el.addEventListener('pointerup', (e) => {
       // A click, not the end of a drag.
       if (this.downAt.distanceTo(new Vector2(e.clientX, e.clientY)) > 6) return;
@@ -880,9 +905,22 @@ export class World {
 
   onFrame?: () => void;
 
+  /** Whether something is crossing the screen, which needs the full refresh rate. */
+  private moving() {
+    if (this.lockResolution || this.flight !== null || this.userDriving || this.courier.busy || this.elevator.moving) return true;
+    for (const s of this.agents.values())
+      if (s.leaving || s.character.mode === 'walking' || s.character.mode === 'leaving' || s.character.celebrating()) return true;
+    return false;
+  }
+
   private loop = () => {
     requestAnimationFrame(this.loop);
     const now = performance.now();
+    const wasCalm = this.pacer.calm;
+    const moving = this.moving();
+    // A cat that stops walking still sits down and turns for half a second.
+    if (moving) this.pacer.wake(now, SETTLE_MS);
+    if (!this.pacer.due(now, moving)) return;
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     this.elapsed += dt;
@@ -931,7 +969,9 @@ export class World {
       this.renderer.shadowMap.needsUpdate = true;
       this.shadowDirty = false;
     }
-    if (!this.lockResolution) this.adaptResolution(dt);
+    // A calm frame is 33 ms long by design, and so is the dt of the first frame after it: neither says the GPU is slow.
+    // Only a calm frame that overran its 33 ms counts as slow.
+    if (!this.lockResolution && ((!wasCalm && !this.pacer.calm) || dt > 0.045)) this.adaptResolution(dt);
     if (this.frameNo % 30 === 0) this.placeNightLights();
     const r0 = performance.now();
     this.renderer.info.reset();
@@ -980,6 +1020,7 @@ export class World {
   }
 
   private resize() {
+    this.pacer.wake(performance.now());
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
     this.camera.aspect = w / h;
