@@ -560,3 +560,59 @@ test('닫기와 지시: 요청 id가 __proto__여도 있는 직원으로 보지 
     assert.equal((await fetch(`${base}/health`)).status, 200);
   });
 });
+
+test('routes: 터미널과 기기 연결은 상한까지만 기억하고 오래된 것부터 버린다', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'af-routes-cap-'));
+  const routesPath = join(dir, 'routes.json');
+  const saved = async () => JSON.parse(await readFile(routesPath, 'utf8'));
+  const waitFor = async (ok) => {
+    for (let i = 0; i < 100; i++) {
+      if (ok(await saved().catch(() => ({ terminals: {} })))) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+  await withServer({ ...ADMIN, routesPath, routesMax: 3 }, async (base) => {
+    const ev = (agent) => ({ type: 'status', agent, team: 'T', status: 'thinking', terminal: TERM, device: '기기' });
+    await postJson(base, '/events', ['a', 'b', 'c', 'd', 'e'].map(ev));
+    await waitFor((s) => 'e' in s.terminals);
+    assert.deepEqual(Object.keys((await saved()).terminals), ['c', 'd', 'e']);
+    assert.deepEqual(Object.keys((await saved()).devices), ['c', 'd', 'e']);
+    // 다시 소식을 보낸 세션은 가장 새것이 된다.
+    await postJson(base, '/events', [ev('c'), ev('f')]);
+    await waitFor((s) => 'f' in s.terminals);
+    assert.deepEqual(Object.keys((await saved()).terminals), ['e', 'c', 'f']);
+    // 128자를 넘는 id는 화면 상태와 같은 길이로 잘라 기억한다.
+    await postJson(base, '/events', [ev('x'.repeat(5000))]);
+    await waitFor((s) => Object.keys(s.terminals).some((k) => k.startsWith('x')));
+    assert.deepEqual(Object.keys((await saved()).terminals).map((k) => k.length), [1, 1, 128]);
+  });
+  // 상한보다 많이 저장된 파일을 읽어도 상한까지만 올린다.
+  const second = join(dir, 'second.json');
+  await writeFile(second, JSON.stringify({ terminals: Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((k) => [k, TERM])), devices: {} }));
+  await withServer({ ...ADMIN, routesPath: second, routesMax: 3 }, async (base) => {
+    await postJson(base, '/events', [{ type: 'status', agent: 'z', team: 'T', status: 'thinking', terminal: TERM }]);
+    for (let i = 0; i < 100 && !('z' in JSON.parse(await readFile(second, 'utf8')).terminals); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(Object.keys(JSON.parse(await readFile(second, 'utf8')).terminals), ['d', 'e', 'z']);
+  });
+});
+
+test('routes: 기기 이름이 밀려나면 터미널도 함께 잊어 다른 기기의 세션에 이 기기에서 지시하지 않는다', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'af-routes-pair-'));
+  const calls = [];
+  const orca = fakeOrca([{ handle: TERM, agentIdentity: 'claude' }], calls);
+  await withServer({ ...ADMIN, device: '', routesPath: join(dir, 'routes.json'), routesMax: 3, execFileImpl: orca, seedImpl: () => [] }, async (base) => {
+    await joinAgent(base, 'far', { device: '다른기기' });
+    // 터미널 없이 기기 이름만 실은 세션들이 기기 목록을 밀어낸다.
+    await postJson(base, '/events', ['p', 'q', 'r'].map((agent) => ({ type: 'status', agent, team: 'T', status: 'idle', device: '다른기기' })));
+    const res = await (await postJson(base, '/send', { agent: 'far', text: 'hi' }, asMe)).json();
+    assert.notEqual(res.sent, true, '이 기기의 터미널로 보내지 않는다');
+    assert.match(res.reason ?? '', /연결 전이에요/);
+  });
+  // 거절된 이벤트는 연결을 기억하지 않는다.
+  await withServer({ ...ADMIN, routesPath: join(dir, 'other.json'), routesMax: 3, execFileImpl: orca, seedImpl: () => [] }, async (base) => {
+    await joinAgent(base, 'keep', { device: '다른기기' });
+    await postJson(base, '/events', ['p', 'q', 'r'].map((agent) => ({ type: '없는종류', agent, terminal: TERM, device: '다른기기' })));
+    const res = await (await postJson(base, '/send', { agent: 'keep', text: 'hi' }, asMe)).json();
+    assert.equal(res.sent, 'queued', JSON.stringify(res));
+  });
+});

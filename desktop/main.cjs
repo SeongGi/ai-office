@@ -4,7 +4,7 @@
 // runs inside this process unless one is already running. The window can be
 // closed; the app keeps listening from the menu bar / system tray so hooks
 // never have to relaunch it. "Quit" pauses auto-launch for a while.
-const { app, BrowserWindow, Menu, Tray, nativeImage, shell, nativeTheme, session, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, shell, nativeTheme, session, ipcMain, dialog } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { markPng } = require('./icon.cjs');
@@ -35,10 +35,12 @@ if (!app.requestSingleInstanceLock()) {
   let quitting = false;
   let chooseShown = false; // 지금 창에 선택 화면(choose.html)이 떠 있는지
 
-  async function serverIsUp() {
+  async function serverIsUp(timeoutMs = 600) {
     try {
-      const res = await fetch(`http://127.0.0.1:${PORT}/health`, { signal: AbortSignal.timeout(600) });
-      return res.ok;
+      const res = await fetch(`http://127.0.0.1:${PORT}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+      // 같은 포트의 다른 프로그램이 200을 주는 경우를 AI Office 서버로 보지 않는다.
+      const body = res.ok ? await res.json().catch(() => null) : null;
+      return body?.ok === true && typeof body.version === 'number';
     } catch {
       return false;
     }
@@ -48,7 +50,13 @@ if (!app.requestSingleInstanceLock()) {
     if (TARGET.remote || TARGET.needsChoice) return; // 원격 서버를 볼 때와 선택 전에는 로컬 서버를 띄우지 않는다.
     if (await serverIsUp()) return;
     const { startServer } = await import(pathToFileURL(path.join(__dirname, '../server/index.mjs')).href);
-    floor = await startServer({ port: PORT, log: () => {} });
+    try {
+      floor = await startServer({ port: PORT, log: () => {} });
+    } catch (err) {
+      // 포트를 이미 쓰고 있다. 느리게 답한 AI Office 서버라면 그 서버를 창에 띄우면 된다.
+      if (err?.code === 'EADDRINUSE' && err.port === PORT && (await serverIsUp(2500))) return;
+      throw err;
+    }
   }
 
   function loadChooser() {
@@ -146,7 +154,8 @@ if (!app.requestSingleInstanceLock()) {
       } catch {
         /* 종료 중이므로 무시한다 */
       }
-      app.relaunch();
+      // 훅이 띄웠다는 표시는 넘기지 않는다. 사람이 고른 뒤의 실행이므로 실패하면 알려야 한다.
+      app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--from-hook') });
       app.exit(0);
     }
     return result;
@@ -206,7 +215,18 @@ if (!app.requestSingleInstanceLock()) {
         { role: 'windowMenu' },
       ]),
     );
-    await ensureServer();
+    try {
+      await ensureServer();
+    } catch (err) {
+      // 서버를 띄우지 못하면 창도 상태 막대 아이콘도 없이 프로세스만 남는다. 이유를 알리고 끝낸다.
+      // 훅이 띄운 경우에는 일할 때마다 알림이 뜨지 않도록 조용히 끝낸다.
+      if (!startedByHook) {
+        const why = err?.code === 'EADDRINUSE' ? `Port ${err.port ?? PORT} is already in use by another program. Quit that program, or choose a free port (AI_OFFICE_PORT, AI_OFFICE_MACHINE_PORT).` : String(err?.message || err);
+        dialog.showErrorBox('AI Office could not start', why);
+      }
+      app.exit(1);
+      return;
+    }
     if (TARGET.remote && TARGET.token) {
       // 토큰은 주소에 싣지 않고 그 서버에만 가는 쿠키로 넣는다(desktop/target.cjs 설명 참고).
       await session.defaultSession.cookies

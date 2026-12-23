@@ -280,7 +280,7 @@ app.whenReady().then(async () => {
   const done = ff ? new Promise((r) => ff.on('close', r)) : Promise.resolve(0);
   const write = (buf) => new Promise((r) => (ff.stdin.write(buf) ? r() : ff.stdin.once('drain', r)));
 
-  await win.loadURL(`http://127.0.0.1:${PORT}/?demo&stats&rec`);
+  await win.loadURL(`http://127.0.0.1:${PORT}/?demo&stats&rec&view=3d`);
   const js = (code) => win.webContents.executeJavaScript(code);
   await win.webContents.insertCSS(OVERLAY_CSS);
   await js(`(() => { const d = document.createElement('div'); d.id = 'rec'; d.innerHTML = ${JSON.stringify(story.overlay)}; document.body.append(d);

@@ -10,7 +10,7 @@ import {
   Mesh,
   MeshStandardMaterial,
   MOUSE,
-  PCFSoftShadowMap,
+  PCFShadowMap,
   PointLight,
   PerspectiveCamera,
   PlaneGeometry,
@@ -169,7 +169,8 @@ export class World {
     this.renderer = new WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = PCFSoftShadowMap;
+    // three removed the soft variant and falls back to this one with a warning on every start.
+    this.renderer.shadowMap.type = PCFShadowMap;
     // The building barely moves; refresh shadows a few times a second, not every frame.
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.toneMapping = ACESFilmicToneMapping;
