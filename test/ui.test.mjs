@@ -1,4 +1,4 @@
-// 화면 코드 스모크 테스트: 캔버스 없이 돌아가는 스토어, 라벨, 색, 2D 카메라를 실제 모듈로 검증한다.
+// 화면 코드 스모크 테스트: 캔버스 없이 돌아가는 스토어, 라벨, 색, 2D 카메라, 프레임 조절을 실제 모듈로 검증한다.
 // walls.test.mjs와 같은 방식으로 rolldown이 TypeScript를 임시 파일로 번들한다.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -135,4 +135,75 @@ test('색: teamAccentCss는 3D가 쓰는 teamAccent의 문자열과 글자까지
   for (const hue of hues) {
     assert.equal(M.teamAccentCss(hue), M.teamAccent(hue).getStyle(), `hue ${hue}`);
   }
+});
+
+/** Simulates `ms` of display refreshes at `hz`, without real timers. Returns what due said on each tick. */
+function ticks(pacer, hz, from, ms, moving = false) {
+  const n = Math.round((ms * hz) / 1000);
+  return Array.from({ length: n }, (_, i) => pacer.due(from + (i * 1000) / hz, moving));
+}
+const ran = (results) => results.filter(Boolean).length;
+
+test('프레임 조절: 움직임이 없으면 주사율이 달라도 초당 30번 안팎만 실행한다', () => {
+  assert.equal(M.CALM_FPS, 30);
+  for (const [hz, min, max] of [[60, 29, 31], [120, 29, 31], [144, 27, 31]]) {
+    const count = ran(ticks(new M.FramePacer(), hz, 1000, 1000));
+    assert.ok(count >= min && count <= max, `${hz}Hz에서 ${count}번`);
+  }
+});
+
+test('프레임 조절: 화면 갱신 간격이 흔들려도 60Hz에서 30fps를 지킨다', () => {
+  const p = new M.FramePacer();
+  let count = 0;
+  for (let i = 0; i < 600; i++) {
+    // Each refresh lands up to 1.5 ms early or late (deterministic).
+    const now = 1000 + (i * 1000) / 60 + (((i * 7919) % 61) / 60 - 0.5) * 3;
+    if (p.due(now, false)) count++;
+  }
+  assert.ok(count >= 298 && count <= 302, `10초에 ${count}번`);
+});
+
+test('프레임 조절: 움직임이 끝난 다음 틱은 건너뛴다', () => {
+  const p = new M.FramePacer();
+  assert.equal(p.due(1000, false), true);
+  assert.equal(p.due(1040, true), true);
+  assert.equal(p.due(1050, false), false, '움직인 프레임에서 10ms 뒤');
+  assert.equal(p.due(1072, false), true);
+});
+
+test('프레임 조절: 움직임이 있으면 모든 틱에서 실행한다', () => {
+  const p = new M.FramePacer();
+  assert.equal(ran(ticks(p, 120, 1000, 1000, true)), 120);
+  assert.equal(p.calm, false);
+});
+
+test('프레임 조절: wake 뒤 WAKE_MS 동안은 모든 틱에서 실행하고 그 뒤에는 다시 30fps가 된다', () => {
+  const p = new M.FramePacer();
+  p.wake(1000);
+  p.wake(1000, 100); // an earlier deadline does not count
+  const awake = ticks(p, 60, 1000, M.WAKE_MS);
+  assert.equal(ran(awake), awake.length);
+  assert.equal(p.calm, false);
+  const count = ran(ticks(p, 60, 1000 + M.WAKE_MS, 1000));
+  assert.ok(count >= 29 && count <= 31, `${count}번`);
+  assert.equal(p.calm, true);
+});
+
+test('프레임 조절: 잔잔하다가 움직임이 시작되면 그 틱에서 바로 실행한다', () => {
+  const p = new M.FramePacer();
+  assert.equal(p.due(1000, false), true);
+  assert.equal(p.due(1000 + 1000 / 60, true), true);
+  assert.equal(p.calm, false);
+});
+
+test('프레임 조절: calm은 실행한 프레임에서만 바뀐다', () => {
+  const p = new M.FramePacer();
+  assert.equal(p.due(1000, false), true);
+  assert.equal(p.calm, true, '잔잔하게 실행한 프레임');
+  assert.equal(p.due(1008, false), false);
+  assert.equal(p.calm, true, '건너뛴 틱 뒤에도 그대로다');
+  assert.equal(p.due(1016, true), true);
+  assert.equal(p.calm, false);
+  assert.equal(p.due(1024, false), false);
+  assert.equal(p.calm, false, '건너뛴 틱 뒤에도 그대로다');
 });

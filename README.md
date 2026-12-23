@@ -175,7 +175,7 @@ The office name defaults to `AI Office`. On first run the app asks you to name y
 
 ## Performance
 
-The 2D floor is drawn on one canvas. Add `?stats` to the URL (or run `ai-office demo --agents 60` for a stress test) to see frame time.
+The 2D floor is drawn on one canvas. Add `?stats` to the URL (or run `ai-office demo --agents 60` for a stress test) to see frame time. While nothing crosses the screen and nobody touches it, both floors draw about 30 times a second instead of at the display's refresh rate, so 30 fps there is expected.
 
 ## How it works
 

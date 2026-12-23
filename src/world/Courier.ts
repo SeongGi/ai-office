@@ -57,6 +57,11 @@ export class Courier {
   private flights: Flight[] = [];
   private ripples: Ripple[] = [];
 
+  /** A plane, its fading trail or a ripple is still on screen. */
+  get busy() {
+    return this.flights.length > 0 || this.ripples.length > 0;
+  }
+
   send(from: Vector3, to: Vector3, color: string, reduced: boolean, onLand: () => void) {
     const dist = from.distanceTo(to);
     const mid = from.clone().lerp(to, 0.5);

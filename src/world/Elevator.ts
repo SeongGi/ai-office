@@ -24,6 +24,7 @@ export class Elevator {
   private doorL = new Group();
   private doorR = new Group();
   private open = 0;
+  private near = false;
   private lamp: Mesh;
   /** 문 앞 바닥 위치(월드). 고양이 거리 계산에 쓴다. */
   readonly front: Vector3;
@@ -61,8 +62,14 @@ export class Elevator {
     this.root.traverse((o) => ((o as Mesh).isMesh ? ((o as Mesh).castShadow = false) : undefined));
   }
 
+  /** The doors are still on their way open or shut. */
+  get moving() {
+    return Math.abs(this.open - (this.near ? 1 : 0)) > 0.01;
+  }
+
   /** `near`가 true면 문을 연다. */
   update(dt: number, near: boolean) {
+    this.near = near;
     this.open = damp(this.open, near ? 1 : 0, 5, dt);
     this.doorL.position.x = -0.44 - this.open * 0.8;
     this.doorR.position.x = 0.44 + this.open * 0.8;

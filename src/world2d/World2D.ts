@@ -17,6 +17,7 @@ import {
   type ToolState,
 } from '../../shared/places';
 import type { FloorWorld, WorldPerf } from '../core/worldApi';
+import { FramePacer, SETTLE_MS } from '../core/framePacer';
 import { toolTag } from '../../shared/sidepanel';
 import { displayName } from '../../shared/role';
 import {
@@ -129,6 +130,11 @@ export class World2D implements FloorWorld {
   private chat = new FarewellChat(20261028);
   private letters: Letter[] = [];
   private ripples: Ripple[] = [];
+  private pacer = new FramePacer();
+  /** ?rec (scripted recordings): every display refresh draws. */
+  private recording = new URLSearchParams(location.search).has('rec');
+  /** Whether the elevator doors were heading open on the last frame. */
+  private elevNear = false;
   private last = performance.now();
   private elapsed = 0;
   private placeCheckAt = 0;
@@ -166,6 +172,7 @@ export class World2D implements FloorWorld {
   // ---------------------------------------------------------------- theme
 
   setTheme(theme: ThemeName) {
+    this.pacer.wake(performance.now());
     this.theme = theme;
     this.cacheKey = '';
   }
@@ -196,6 +203,8 @@ export class World2D implements FloorWorld {
     this.npcs.setPlan(plan);
     const reshaped = prev !== null && shapeKey(prev) !== shapeKey(plan);
     if (reshaped) for (const s of this.agents.values()) s.relocate((p) => shiftOf(prev, plan, p));
+    // Desks and seated cats move to their new places.
+    if (reshaped) this.pacer.wake(performance.now());
 
     for (const agent of Object.values(state.agents)) {
       const room = plan.rooms.get(agent.team);
@@ -503,6 +512,7 @@ export class World2D implements FloorWorld {
   // ---------------------------------------------------------------- selection and camera
 
   setSelected(id: string | null) {
+    this.pacer.wake(performance.now());
     if (this.selected) this.agents.get(this.selected)?.setSelected(false);
     this.selected = id;
     if (id) {
@@ -547,6 +557,7 @@ export class World2D implements FloorWorld {
   }
 
   frameAll(instant = false) {
+    this.pacer.wake(performance.now());
     const p = this.plan;
     this.framedKey = this.footprintKey();
     this.autoFrame = true;
@@ -558,6 +569,7 @@ export class World2D implements FloorWorld {
   }
 
   focusTeam(id: string) {
+    this.pacer.wake(performance.now());
     const r = this.plan?.rooms.get(id);
     if (!r) return;
     this.autoFrame = false;
@@ -566,6 +578,7 @@ export class World2D implements FloorWorld {
   }
 
   focusAgent(id: string) {
+    this.pacer.wake(performance.now());
     const a = this.agents.get(id);
     if (!a) return;
     this.autoFrame = false;
@@ -590,6 +603,7 @@ export class World2D implements FloorWorld {
       this.autoFrame = false;
     };
     el.addEventListener('pointerdown', (e) => {
+      this.pacer.wake(performance.now());
       const p = local(e);
       this.pointers.set(e.pointerId, p);
       this.downAt = p;
@@ -602,6 +616,7 @@ export class World2D implements FloorWorld {
       }
     });
     el.addEventListener('pointermove', (e) => {
+      this.pacer.wake(performance.now());
       const p = local(e);
       if (!this.pointers.has(e.pointerId)) {
         this.setHover(this.pick(p.x, p.y).agent);
@@ -651,6 +666,7 @@ export class World2D implements FloorWorld {
     });
     el.addEventListener('pointerleave', () => this.setHover(null));
     el.addEventListener('dblclick', (e) => {
+      this.pacer.wake(performance.now());
       const p = local(e);
       const hit = this.pick(p.x, p.y);
       if (!hit.agent && !hit.team) this.frameAll();
@@ -659,6 +675,7 @@ export class World2D implements FloorWorld {
       'wheel',
       (e) => {
         e.preventDefault();
+        this.pacer.wake(performance.now());
         const p = local(e);
         const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
         grab();
@@ -713,6 +730,8 @@ export class World2D implements FloorWorld {
   // ---------------------------------------------------------------- frame
 
   private resize() {
+    // Resizing clears the canvas: draw on the next refresh.
+    this.pacer.wake(performance.now());
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -727,9 +746,29 @@ export class World2D implements FloorWorld {
     else this.camera.zoom = keepZoom;
   }
 
+  /** The follow target of the camera on the z axis: the cat sits in the middle of the free screen area. */
+  private followZ(a: Agent2D) {
+    const pad = this.pads();
+    return a.z - 0.5 - (pad.top - pad.bottom) / 2 / this.camera.scale;
+  }
+
+  /** Whether something is crossing the screen, which needs the full refresh rate. */
+  private moving() {
+    const cam = this.camera;
+    if (this.recording || cam.flying || this.userDriving || this.letters.length > 0 || this.ripples.length > 0) return true;
+    if (Math.abs(this.elevOpen - (this.elevNear ? 1 : 0)) > 0.01) return true;
+    for (const a of this.agents.values()) if (a.mode === 'walking' || a.mode === 'leaving' || a.party > 0) return true;
+    const a = this.following ? this.agents.get(this.following) : undefined;
+    return a !== undefined && Math.hypot(a.x - cam.x, this.followZ(a) - cam.z) * cam.scale > 0.5;
+  }
+
   private loop = () => {
     requestAnimationFrame(this.loop);
     const now = performance.now();
+    const moving = this.moving();
+    // A cat that stops walking still sits down and turns for half a second.
+    if (moving) this.pacer.wake(now, SETTLE_MS);
+    if (!this.pacer.due(now, moving)) return;
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     this.elapsed += dt;
@@ -748,6 +787,7 @@ export class World2D implements FloorWorld {
     // After the break room life, which sets the arms of cats it owns: the celebration raises them on top.
     for (const a of this.agents.values()) if (a.partyArms > 0) a.act.cheer = Math.max(a.act.cheer, a.partyArms);
     if (this.state) this.chatter.update(this.elapsed, this.state, this.agents, (l) => this.showLine(l));
+    this.elevNear = near;
     this.npcs.update(this.elapsed, this.elevOpen, this.reduced);
     this.updateFarewellTalk();
     this.elevOpen = damp(this.elevOpen, near ? 1 : 0, 5, dt);
@@ -766,8 +806,7 @@ export class World2D implements FloorWorld {
     if (this.following && !this.userDriving) {
       const a = this.agents.get(this.following);
       if (a) {
-        const pad = this.pads();
-        const tz = a.z - 0.5 - (pad.top - pad.bottom) / 2 / this.camera.scale;
+        const tz = this.followZ(a);
         if (this.camera.flying) this.camera.nudgeGoal(a.x, tz);
         else {
           this.camera.x += (a.x - this.camera.x) * (1 - Math.exp(-5 * dt));
