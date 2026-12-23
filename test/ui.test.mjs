@@ -207,3 +207,106 @@ test('프레임 조절: calm은 실행한 프레임에서만 바뀐다', () => {
   assert.equal(p.due(1024, false), false);
   assert.equal(p.calm, false, '건너뛴 틱 뒤에도 그대로다');
 });
+
+test('의자 천 색: 해시가 2^31 이상이어도 색이 비지 않는다', () => {
+  for (const h of [0, 31, 32, 2 ** 31, 2 ** 31 + 32, 0xffffffff, M.hash('m1'), M.hash('claude:abc'), M.hash('agent-7')]) {
+    assert.match(String(M.chairFabric(h)), /^#[0-9a-f]{6}$/, `hash ${h}`);
+  }
+  const big = Array.from({ length: 200 }, (_, i) => M.hash(`agent-${i}`)).filter((h) => h >= 2 ** 31);
+  assert.ok(big.length > 20, '큰 해시가 실제로 흔하다');
+});
+
+/** Runs the scaler on a simulated machine for `ms`. `frameTime(ratio, now)` gives seconds per frame. Returns every ratio change. */
+function runScaler(scaler, from, ms, frameTime, cap = 1.75) {
+  const changes = [];
+  let now = from;
+  while (now < from + ms) {
+    const dt = frameTime(scaler.ratio, now);
+    now += dt * 1000;
+    const before = scaler.ratio;
+    if (scaler.frame(dt, now, cap) !== before) changes.push({ at: now - from, ratio: scaler.ratio });
+  }
+  return changes;
+}
+
+test('해상도 조절: 한 단계 위가 느린 기기에서 두 단계 사이를 계속 오가지 않는다', () => {
+  const s = new M.ResolutionScaler(1);
+  const changes = runScaler(s, 0, 10 * 60_000, (ratio) => (ratio >= 1 ? 1 / 30 : 1 / 60));
+  assert.ok(changes.length <= 12, `10분 동안 ${changes.length}번 바뀌었다`);
+  assert.ok(changes.length >= 3, '가끔은 다시 올려 본다');
+  const raises = changes.filter((c, i) => i > 0 && c.ratio > changes[i - 1].ratio).map((c) => c.at);
+  for (let i = 2; i < raises.length; i++) {
+    assert.ok(raises[i] - raises[i - 1] >= raises[i - 1] - raises[i - 2] - 1000 || raises[i] - raises[i - 1] >= M.MAX_HOLD_MS, '다시 올려 보는 간격이 줄지 않는다');
+  }
+  assert.ok(s.ratio <= 1);
+});
+
+test('해상도 조절: 여유가 있으면 상한까지 올리고 그대로 둔다', () => {
+  const s = new M.ResolutionScaler(0.75);
+  const changes = runScaler(s, 0, 60_000, () => 1 / 60);
+  assert.deepEqual(changes.map((c) => c.ratio), [1, 1.25, 1.5, 1.75]);
+  const capped = new M.ResolutionScaler(1);
+  assert.deepEqual(runScaler(capped, 0, 60_000, () => 1 / 60, 1), []);
+});
+
+test('해상도 조절: 계속 느려도 하한 아래로 내리지 않는다', () => {
+  const s = new M.ResolutionScaler(1.75);
+  runScaler(s, 0, 60_000, () => 1 / 20);
+  assert.equal(s.ratio, M.MIN_RATIO);
+});
+
+test('해상도 조절: 올린 단계가 버티면 다음 실패는 처음처럼 짧게만 막는다', () => {
+  const s = new M.ResolutionScaler(1);
+  let slowAtOne = true;
+  const machine = (ratio) => (ratio >= 1 && slowAtOne ? 1 / 30 : 1 / 60);
+  let t = 0;
+  const step = (ms) => { const c = runScaler(s, t, ms, machine, 1); t += ms; return c; };
+  step(120_000); // 실패가 몇 번 쌓여 막는 시간이 길어진다
+  slowAtOne = false;
+  step(6 * 60_000); // 올린 단계가 버틴다
+  assert.equal(s.ratio, 1);
+  slowAtOne = true;
+  const after = step(60_000).filter((c) => c.ratio === 1).map((c) => c.at);
+  // 내린 뒤 5초쯤에 한 번 올려 보고(실패), 30초 막힌 뒤 다시 올려 본다.
+  assert.equal(after.length, 2, JSON.stringify(after));
+  assert.ok(after[1] - after[0] >= M.HOLD_MS && after[1] - after[0] < M.HOLD_MS + 10_000, JSON.stringify(after));
+});
+
+test('해상도 조절: 초당 50번으로 버텨도 올린 단계가 버틴 것으로 본다', () => {
+  const s = new M.ResolutionScaler(1);
+  let mode = 'slow';
+  const machine = (ratio) => (ratio < 1 ? 1 / 60 : mode === 'slow' ? 1 / 30 : mode === 'steady' ? 1 / 50 : 1 / 60);
+  let t = 0;
+  const step = (ms) => { const c = runScaler(s, t, ms, machine, 1); t += ms; return c; };
+  step(120_000);
+  mode = 'steady'; // 올린 뒤에는 빠르지도 느리지도 않은 프레임만 온다
+  step(5 * 60_000 + 20_000);
+  assert.equal(s.ratio, 1);
+  mode = 'slow';
+  const after = step(60_000).filter((c) => c.ratio === 1).map((c) => c.at);
+  assert.equal(after.length, 2, JSON.stringify(after));
+  assert.ok(after[1] - after[0] < M.HOLD_MS + 10_000, JSON.stringify(after));
+});
+
+test('해상도 조절: 올린 뒤 화면이 한참 잔잔했어도 곧바로 느려지면 실패로 기억한다', () => {
+  const s = new M.ResolutionScaler(0.75);
+  let now = 0;
+  const feed = (n, dt) => { for (let i = 0; i < n; i++) { now += dt * 1000; s.frame(dt, now, 1); } };
+  feed(301, 1 / 60);
+  assert.equal(s.ratio, 1);
+  now += 60_000; // 잔잔한 프레임은 들어오지 않는다
+  feed(41, 1 / 30);
+  assert.equal(s.ratio, 0.75);
+  feed(600, 1 / 60); // 10초: 막힌 시간(30초) 안
+  assert.equal(s.ratio, 0.75, '실패한 단계로 바로 올리지 않는다');
+  feed(1500, 1 / 60);
+  assert.equal(s.ratio, 1, '막힌 시간이 지나면 다시 올려 본다');
+});
+
+test('해상도 조절: 막는 시간은 5분을 넘지 않는다', () => {
+  const s = new M.ResolutionScaler(1);
+  const raises = runScaler(s, 0, 60 * 60_000, (ratio) => (ratio >= 1 ? 1 / 30 : 1 / 60)).filter((c) => c.ratio === 1).map((c) => c.at);
+  const gaps = raises.slice(1).map((at, i) => at - raises[i]);
+  assert.ok(Math.max(...gaps) < M.MAX_HOLD_MS + 10_000, JSON.stringify(gaps));
+  assert.ok(gaps.at(-1) >= M.MAX_HOLD_MS);
+});

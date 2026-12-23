@@ -32,6 +32,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { Agent, Effect, WorldState } from '../../shared/protocol';
 import { FramePacer, SETTLE_MS } from '../core/framePacer';
+import { ResolutionScaler } from '../core/resolutionScaler';
 import { Character, findAgentId, PICK_LAYER } from './Character';
 import { Courier } from './Courier';
 import { computeLayout, ELEVATOR, SeatBook, toLocal, toWorld, type AmenityKind, type BuildingLayout, type RoomLayout } from './layout';
@@ -297,8 +298,7 @@ export class World {
   /** ?rec (scripted recordings): fixed resolution, no adaptive drops. */
   private lockResolution = new URLSearchParams(location.search).has('rec');
   private pixelRatio = this.lockResolution ? Math.min(devicePixelRatio, 4) : Math.min(devicePixelRatio, 1.75);
-  private slowFrames = 0;
-  private fastFrames = 0;
+  private scaler = new ResolutionScaler(this.pixelRatio);
   private frameNo = 0;
   private shadowDirty = true;
   /** A fixed pool of night lights that follows the camera: constant shader cost, no recompiles. */
@@ -1002,16 +1002,7 @@ export class World {
 
   /** Dynamic resolution: render fewer pixels when frames run long, more when there is headroom. */
   private adaptResolution(dt: number) {
-    if (dt > 1 / 40) this.slowFrames++;
-    else if (dt < 1 / 55) this.fastFrames++;
-    const cap = Math.min(devicePixelRatio, 1.75);
-    let next = this.pixelRatio;
-    if (this.slowFrames > 40) next = Math.max(0.75, this.pixelRatio - 0.25);
-    else if (this.fastFrames > 300 && this.pixelRatio < cap) next = Math.min(cap, this.pixelRatio + 0.25);
-    if (this.slowFrames > 40 || this.fastFrames > 300) {
-      this.slowFrames = 0;
-      this.fastFrames = 0;
-    }
+    const next = this.scaler.frame(dt, performance.now(), Math.min(devicePixelRatio, 1.75));
     if (next !== this.pixelRatio) {
       this.pixelRatio = next;
       this.renderer.setPixelRatio(next);
