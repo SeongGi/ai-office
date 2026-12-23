@@ -560,3 +560,37 @@ test('닫기와 지시: 요청 id가 __proto__여도 있는 직원으로 보지 
     assert.equal((await fetch(`${base}/health`)).status, 200);
   });
 });
+
+test('routes: 터미널과 기기 연결은 상한까지만 기억하고 오래된 것부터 버린다', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'af-routes-cap-'));
+  const routesPath = join(dir, 'routes.json');
+  const saved = async () => JSON.parse(await readFile(routesPath, 'utf8'));
+  const waitFor = async (ok) => {
+    for (let i = 0; i < 100; i++) {
+      if (ok(await saved().catch(() => ({ terminals: {} })))) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+  await withServer({ ...ADMIN, routesPath, routesMax: 3 }, async (base) => {
+    const ev = (agent) => ({ type: 'status', agent, team: 'T', status: 'thinking', terminal: TERM, device: '기기' });
+    await postJson(base, '/events', ['a', 'b', 'c', 'd', 'e'].map(ev));
+    await waitFor((s) => 'e' in s.terminals);
+    assert.deepEqual(Object.keys((await saved()).terminals), ['c', 'd', 'e']);
+    assert.deepEqual(Object.keys((await saved()).devices), ['c', 'd', 'e']);
+    // 다시 소식을 보낸 세션은 가장 새것이 된다.
+    await postJson(base, '/events', [ev('c'), ev('f')]);
+    await waitFor((s) => 'f' in s.terminals);
+    assert.deepEqual(Object.keys((await saved()).terminals), ['e', 'c', 'f']);
+    // 128자를 넘는 id는 화면 상태와 같은 길이로 잘라 기억한다.
+    await postJson(base, '/events', [ev('x'.repeat(5000))]);
+    await waitFor((s) => Object.keys(s.terminals).some((k) => k.startsWith('x')));
+    assert.deepEqual(Object.keys((await saved()).terminals).map((k) => k.length), [1, 1, 128]);
+  });
+  // 상한보다 많이 저장된 파일을 읽어도 상한까지만 올린다.
+  await writeFile(routesPath, JSON.stringify({ terminals: Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((k) => [k, TERM])), devices: {} }));
+  await withServer({ ...ADMIN, routesPath, routesMax: 3 }, async (base) => {
+    await postJson(base, '/events', [{ type: 'status', agent: 'z', team: 'T', status: 'thinking', terminal: TERM }]);
+    await waitFor((s) => 'z' in s.terminals);
+    assert.deepEqual(Object.keys((await saved()).terminals), ['d', 'e', 'z']);
+  });
+});

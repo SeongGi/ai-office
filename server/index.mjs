@@ -58,6 +58,8 @@ const SEND_RATE_WINDOW_MS = 60_000;
 const AUDIT_TEXT_MAX = 500;
 const NAME_MAX = 40;
 const NAMES_MAX = 500;
+// 세션의 터미널과 기기 연결을 기억하는 개수. 넘치면 오래 소식이 없던 세션부터 지운다.
+const ROUTES_MAX = 2000;
 const DEFAULT_NAMES = new Set(['Claude', 'Codex']);
 const listOf = (v) =>
   (Array.isArray(v) ? v : String(v || '').split(','))
@@ -108,6 +110,8 @@ export function startServer({
   // SSE 구독자를 끊는 기준. 테스트가 낮춰 쓴다.
   sseBacklogMax = SSE_BACKLOG_MAX,
   sseStallMs = SSE_STALL_MS,
+  // 터미널과 기기 연결을 기억하는 개수. 테스트가 낮춰 쓴다.
+  routesMax = ROUTES_MAX,
 } = {}) {
   const loopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
   const adminList = listOf(admins);
@@ -186,8 +190,8 @@ export function startServer({
     try {
       for (const ev of seedImpl()) {
         if (ev.agent !== id || !ev.terminal) continue;
-        terminals.set(id, ev.terminal);
-        if (ev.device) devices.set(id, ev.device);
+        remember(terminals, id, ev.terminal, routesMax);
+        if (ev.device) remember(devices, id, ev.device, routesMax);
         return ev.terminal;
       }
     } catch (err) {
@@ -311,10 +315,10 @@ export function startServer({
   // 둘 다 삽입 순서대로 500개까지만 두고, 넘치면 오래된 것부터 지운다.
   const customNames = new Map();
   const hookNames = new Map();
-  function remember(map, id, name) {
+  function remember(map, id, name, max = NAMES_MAX) {
     map.delete(id);
     map.set(id, name);
-    while (map.size > NAMES_MAX) map.delete(map.keys().next().value);
+    while (map.size > max) map.delete(map.keys().next().value);
   }
   try {
     const saved = JSON.parse(readFileSync(namesPath, 'utf8'));
@@ -379,10 +383,10 @@ export function startServer({
   try {
     const saved = JSON.parse(readFileSync(routesPath, 'utf8'));
     for (const [id, h] of Object.entries(saved?.terminals ?? {})) {
-      if (typeof h === 'string' && TERMINAL_HANDLE_RE.test(h)) terminals.set(id.slice(0, 128), h);
+      if (typeof h === 'string' && TERMINAL_HANDLE_RE.test(h)) remember(terminals, id.slice(0, 128), h, routesMax);
     }
     for (const [id, d] of Object.entries(saved?.devices ?? {})) {
-      if (typeof d === 'string' && d.length <= 48) devices.set(id.slice(0, 128), d);
+      if (typeof d === 'string' && d.length <= 48) remember(devices, id.slice(0, 128), d, routesMax);
     }
   } catch {
     // 파일이 없거나 깨졌으면 빈 채로 시작한다. 세션이 다시 훅을 보내면 채워진다.
@@ -416,13 +420,15 @@ export function startServer({
     // rename은 관리자 길(POST /rename)로만 만든다. 바깥 이벤트로는 받지 않는다.
     if (raw && raw.type === 'rename') return false;
     let routesChanged = false;
-    if (raw && typeof raw.agent === 'string' && typeof raw.terminal === 'string' && TERMINAL_HANDLE_RE.test(raw.terminal)) {
-      if (terminals.get(raw.agent) !== raw.terminal) routesChanged = true;
-      terminals.set(raw.agent, raw.terminal);
+    // 화면 상태가 쓰는 id와 같은 길이로 자른다(normalizeEvent). 소식을 보낸 세션은 가장 새것이 된다.
+    const routeId = raw && typeof raw.agent === 'string' && raw.agent ? raw.agent.slice(0, 128) : null;
+    if (routeId && typeof raw.terminal === 'string' && TERMINAL_HANDLE_RE.test(raw.terminal)) {
+      if (terminals.get(routeId) !== raw.terminal) routesChanged = true;
+      remember(terminals, routeId, raw.terminal, routesMax);
     }
-    if (raw && typeof raw.agent === 'string' && typeof raw.device === 'string' && raw.device.length <= 48) {
-      if (devices.get(raw.agent) !== raw.device) routesChanged = true;
-      devices.set(raw.agent, raw.device);
+    if (routeId && typeof raw.device === 'string' && raw.device.length <= 48) {
+      if (devices.get(routeId) !== raw.device) routesChanged = true;
+      remember(devices, routeId, raw.device, routesMax);
     }
     if (routesChanged) saveRoutes();
     return applyAndBroadcast(raw, (ev) => {
